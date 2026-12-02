@@ -21,8 +21,11 @@ CSV_READ_OPTIONS = {
 @dlt.table(name='yem_boost_bronze')
 def boost_bronze():
     # One file per year (YYYY.csv) in the layout of the workbook's BOOST tab -- Year, Func, Admin1, Econ1,
-    # econ2, Executed -- written by YEM_extract_raw_microdata_excel_to_csv.py from the Ministry of
-    # Finance's yearly sector workbooks; a new year's file is picked up by the pattern.
+    # econ2, Executed -- plus Approved, written by YEM_extract_raw_microdata_excel_to_csv.py from the Ministry of
+    # Finance's yearly sector workbooks; a new year's file is picked up by the pattern. From 2025 the file carries
+    # the year's appropriation of each spending unit as a line of its own: Approved set, Econ1, econ2 and Executed
+    # empty, Func set where the unit has a single expenditure line (Func x unit pair) in the year and empty where
+    # its spending sits under several Funcs; the budget has no chapter.
     return (spark.read
         .format("csv")
         .options(**CSV_READ_OPTIONS)
@@ -39,8 +42,9 @@ def boost_silver():
         .withColumnRenamed('Admin1', 'admin1_tmp')
         .withColumn('year', col('Year').cast(IntegerType())
         # EXP_ECON_TOT_EXP_EXE  Econ1,"<>assets*": Title V (lending, loan repayments) is outside the total and
-        # outside every function formula (each carries the same criterion), so the lines are dropped (D1)
-        ).filter(~col('Econ1').startswith('Assets')
+        # outside every function formula (each carries the same criterion), so the lines are dropped (D1);
+        # a budget-only line has no Econ1 and stays
+        ).filter(col('Econ1').isNull() | ~col('Econ1').startswith('Assets')
         # no subnational formula in the workbook: every line is spent by a central spending unit
         ).withColumn('admin0', lit('Central')
         ).withColumn('admin1', lit('Central Scope')
@@ -92,8 +96,10 @@ def boost_silver():
             # EXP_ECON_REC_MAI_EXE  Econ1,"<>assets*",econ2,"maint*"
             .when(col('econ2').startswith('Maint'), 'Recurrent Maintenance')
         ).withColumn('econ',
+            # a budget line (no Econ1): the appropriation has no chapter
+            when(col('Econ1').isNull(), lit(None).cast('string'))
             # EXP_ECON_WAG_BIL_EXE  Econ1,"wage*"
-            when(col('Econ1').startswith('Wage'), 'Wage bill')
+            .when(col('Econ1').startswith('Wage'), 'Wage bill')
             # EXP_ECON_CAP_EXP_EXE  Econ1,"acq*"
             .when(col('Econ1').startswith('Acq'), 'Capital expenditures')
             # EXP_ECON_USE_GOO_SER_EXE  Econ1,"use*"
@@ -114,16 +120,18 @@ def boost_silver():
 
 # COMMAND ----------
 
-@dlt.expect_or_drop("executed_not_null", "executed IS NOT NULL")
+@dlt.expect_or_drop("executed_or_approved_not_null", "executed IS NOT NULL OR approved IS NOT NULL")
 @dlt.table(name='yem_boost_gold')
 def boost_gold():
-    # The BOOST tab carries executed amounts only and the Approved sheet has no formula (every cell ".."),
-    # so approved and revised are null (D5).
+    # The BOOST tab carries executed amounts only and the Approved sheet has no formula (every cell ".."), so
+    # revised is null (D5). Approved comes from the Ministry's budget sheet (2025 on): the year's appropriation
+    # of each spending unit on its own line; func and func_sub follow the unit's single expenditure line where it
+    # has one (null otherwise), econ and econ_sub are null.
     return (dlt.read('yem_boost_silver')
         .withColumn('country_name', lit(COUNTRY))
         .select('country_name',
                 'year',
-                lit(None).cast(DoubleType()).alias('approved'),
+                col('Approved').cast(DoubleType()).alias('approved'),
                 lit(None).cast(DoubleType()).alias('revised'),
                 col('Executed').cast(DoubleType()).alias('executed'),
                 'admin0',
