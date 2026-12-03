@@ -21,11 +21,11 @@ CSV_READ_OPTIONS = {
 @dlt.table(name='yem_boost_bronze')
 def boost_bronze():
     # One file per year (YYYY.csv) in the layout of the workbook's BOOST tab -- Year, Func, Admin1, Econ1,
-    # econ2, Executed -- plus Approved, written by YEM_extract_raw_microdata_excel_to_csv.py from the Ministry of
-    # Finance's yearly sector workbooks; a new year's file is picked up by the pattern. From 2025 the file carries
-    # the year's appropriation of each spending unit as a line of its own: Approved set, Econ1, econ2 and Executed
-    # empty, Func set where the unit has a single expenditure line (Func x unit pair) in the year and empty where
-    # its spending sits under several Funcs; the budget has no chapter.
+    # econ2, Executed -- plus each label in Arabic (Func_ar, Admin1_ar, Econ1_ar, econ2_ar, one to one with the
+    # English) and Approved, written by YEM_extract_raw_microdata_excel_to_csv.py from the Ministry of Finance's
+    # yearly sector workbooks; a new year's file is picked up by the pattern. From 2025 the file carries the year's
+    # appropriation of each spending unit as a line of its own: Approved set, Func, Econ1 and econ2 and their
+    # Arabic labels empty (the budget has no sector and no chapter), and Executed 0.
     return (spark.read
         .format("csv")
         .options(**CSV_READ_OPTIONS)
@@ -54,9 +54,14 @@ def boost_silver():
         # EXP_ECON_TOT_EXP_FOR_EXE has no formula (every cell "..")
         ).withColumn('is_foreign', lit(None).cast('boolean')
         ).withColumn('func_sub',
+            # a budget line (no Econ1): the appropriation has no sector
+            when(col('Econ1').isNull(), lit(None).cast('string'))
+            # an interest line: its func is General public services (below), so it takes no sub-function of
+            # another func
+            .when(col('Econ1').startswith('Interest'), lit(None).cast('string'))
             # EXP_FUNC_AGR_EXE  Func,"economic*",Admin1,{"general*","Ministry of Agriculture and Irrigation *"}
             # (the unit's label carries a trailing space, which the criterion's wildcard absorbs)
-            when(col('Func').startswith('Economic') & (col('admin1_tmp').startswith('General') | col('admin1_tmp').startswith('Ministry of Agriculture and Irrigation ')), 'Agriculture')
+            .when(col('Func').startswith('Economic') & (col('admin1_tmp').startswith('General') | col('admin1_tmp').startswith('Ministry of Agriculture and Irrigation ')), 'Agriculture')
             # EXP_FUNC_TRA_EXE  Admin1,"Ministry of Transportation"
             .when(col('admin1_tmp') == 'Ministry of Transportation', 'Transport')
             # EXP_FUNC_ROA_EXE  Admin1,"Ministry of Public Works and Highways" (the only unit under Func "Population and
@@ -89,17 +94,17 @@ def boost_silver():
             .when(col('Func').startswith('Ed'), 'Education')
             # EXP_FUNC_SOC_PRO_EXE  Func,"social p*"
             .when(col('Func').startswith('Social P'), 'Social protection')
-            # the workbook has no residual function: a "Debt" line that is not interest is in no function and stays untagged
+            # the workbook has no residual function; the remaining lines (a "Debt" line that is not interest, a budget
+            # line) go to General public services, the catch-all of the other countries
+            .otherwise('General public services')
         ).withColumn('econ_sub',
             # EXP_ECON_PEN_CON_EXE  econ2,"social c*"
             when(col('econ2').startswith('Social C'), 'Social Benefits (pension contributions)')
             # EXP_ECON_REC_MAI_EXE  Econ1,"<>assets*",econ2,"maint*"
             .when(col('econ2').startswith('Maint'), 'Recurrent Maintenance')
         ).withColumn('econ',
-            # a budget line (no Econ1): the appropriation has no chapter
-            when(col('Econ1').isNull(), lit(None).cast('string'))
             # EXP_ECON_WAG_BIL_EXE  Econ1,"wage*"
-            .when(col('Econ1').startswith('Wage'), 'Wage bill')
+            when(col('Econ1').startswith('Wage'), 'Wage bill')
             # EXP_ECON_CAP_EXP_EXE  Econ1,"acq*"
             .when(col('Econ1').startswith('Acq'), 'Capital expenditures')
             # EXP_ECON_USE_GOO_SER_EXE  Econ1,"use*"
@@ -113,7 +118,7 @@ def boost_silver():
             # EXP_ECON_INT_DEB_EXE  Econ1,"int*"
             .when(col('Econ1').startswith('Interest'), 'Interest on debt')
             # Other expenses = Total - the seven categories (row 22; the sheet's cell is written as the total itself,
-            # verification.md X1). The seven cover every Title I-IV line, so no line reaches here.
+            # verification.md X1). The seven cover every Title I-IV line, so only a budget line (no chapter) reaches here.
             .otherwise('Other expenses')
         )
     )
@@ -125,8 +130,8 @@ def boost_silver():
 def boost_gold():
     # The BOOST tab carries executed amounts only and the Approved sheet has no formula (every cell ".."), so
     # revised is null (D5). Approved comes from the Ministry's budget sheet (2025 on): the year's appropriation
-    # of each spending unit on its own line; func and func_sub follow the unit's single expenditure line where it
-    # has one (null otherwise), econ and econ_sub are null.
+    # of each spending unit on its own line, executed 0; the budget has no sector and no chapter, so func is General
+    # public services and econ Other expenses (the catch-alls), func_sub and econ_sub null.
     return (dlt.read('yem_boost_silver')
         .withColumn('country_name', lit(COUNTRY))
         .select('country_name',
