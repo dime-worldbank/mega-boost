@@ -38,8 +38,10 @@ def boost_bronze():
 @dlt.table(name='yem_boost_silver')
 def boost_silver():
     return (dlt.read('yem_boost_bronze')
-        # the raw unit column; Spark column names are case-insensitive, so admin1 below would overwrite it
+        # the raw unit and sector columns; Spark column names are case-insensitive, so admin1 and func below would
+        # overwrite them
         .withColumnRenamed('Admin1', 'admin1_tmp')
+        .withColumnRenamed('Func', 'func_tmp')
         .withColumn('year', col('Year').cast(IntegerType())
         # EXP_ECON_TOT_EXP_EXE  Econ1,"<>assets*": Title V (lending, loan repayments) is outside the total and
         # outside every function formula (each carries the same criterion), so the lines are dropped (D1);
@@ -61,7 +63,7 @@ def boost_silver():
             .when(col('Econ1').startswith('Interest'), lit(None).cast('string'))
             # EXP_FUNC_AGR_EXE  Func,"economic*",Admin1,{"general*","Ministry of Agriculture and Irrigation *"}
             # (the unit's label carries a trailing space, which the criterion's wildcard absorbs)
-            .when(col('Func').startswith('Economic') & (col('admin1_tmp').startswith('General') | col('admin1_tmp').startswith('Ministry of Agriculture and Irrigation ')), 'Agriculture')
+            .when(col('func_tmp').startswith('Economic') & (col('admin1_tmp').startswith('General') | col('admin1_tmp').startswith('Ministry of Agriculture and Irrigation ')), 'Agriculture')
             # EXP_FUNC_TRA_EXE  Admin1,"Ministry of Transportation"
             .when(col('admin1_tmp') == 'Ministry of Transportation', 'Transport')
             # EXP_FUNC_ROA_EXE  Admin1,"Ministry of Public Works and Highways" (the only unit under Func "Population and
@@ -75,25 +77,25 @@ def boost_silver():
         ).withColumn('func',
             # EXP_FUNC_GEN_PUB_SER_EXE  Func,"general p*" + row 26 (EXP_ECON_INT_DEB_EXE  Econ1,"int*"); first, so that an
             # interest line goes nowhere else (the workbook would count it in its own function as well, Q1)
-            when(col('Func').startswith('General P') | col('Econ1').startswith('Interest'), 'General public services')
+            when(col('func_tmp').startswith('General P') | col('Econ1').startswith('Interest'), 'General public services')
             # EXP_FUNC_DEF_EXE  Func,"def*"
-            .when(col('Func').startswith('Def'), 'Defence')
+            .when(col('func_tmp').startswith('Def'), 'Defence')
             # EXP_FUNC_PUB_ORD_SAF_EXE  Func,"public s*"
-            .when(col('Func').startswith('Public S'), 'Public order and safety')
+            .when(col('func_tmp').startswith('Public S'), 'Public order and safety')
             # EXP_FUNC_ECO_REL_EXE  Func,"economic*"
-            .when(col('Func').startswith('Economic'), 'Economic affairs')
+            .when(col('func_tmp').startswith('Economic'), 'Economic affairs')
             # EXP_FUNC_ENV_PRO_EXE  Func,"envi*"
-            .when(col('Func').startswith('Envi'), 'Environmental protection')
+            .when(col('func_tmp').startswith('Envi'), 'Environmental protection')
             # EXP_FUNC_HOU_EXE  Func,"Population and Community Development"
-            .when(col('Func') == 'Population and Community Development', 'Housing and community amenities')
+            .when(col('func_tmp') == 'Population and Community Development', 'Housing and community amenities')
             # EXP_FUNC_HEA_EXE  Func,"health*"
-            .when(col('Func').startswith('Health'), 'Health')
+            .when(col('func_tmp').startswith('Health'), 'Health')
             # EXP_FUNC_REV_CUS_EXC_EXE  Func,"culture*"
-            .when(col('Func').startswith('Culture'), 'Recreation, culture and religion')
+            .when(col('func_tmp').startswith('Culture'), 'Recreation, culture and religion')
             # EXP_FUNC_EDU_EXE  Func,"ed*"
-            .when(col('Func').startswith('Ed'), 'Education')
+            .when(col('func_tmp').startswith('Ed'), 'Education')
             # EXP_FUNC_SOC_PRO_EXE  Func,"social p*"
-            .when(col('Func').startswith('Social P'), 'Social protection')
+            .when(col('func_tmp').startswith('Social P'), 'Social protection')
             # the workbook has no residual function; the remaining lines (a "Debt" line that is not interest, a budget
             # line) go to General public services, the catch-all of the other countries
             .otherwise('General public services')
@@ -148,4 +150,22 @@ def boost_gold():
                 'func_sub',
                 'econ',
                 'econ_sub')
+    )
+
+# COMMAND ----------
+
+@dlt.table(name='boost.yem_publish',
+           comment="Yemen's central government expenditure from the Ministry of Finance's yearly sector workbooks, from 2023 on: executed amounts by spending unit, sector and economic chapter (Title V, lending and loan repayments, excluded), with the sector, unit, title and chapter labels in English and Arabic. From 2025 each spending unit's appropriation for the year is a line of its own with no sector or chapter. Columns prefixed boost_ hold the harmonized BOOST classification.")
+def yem_publish():
+    # The silver lines with the raw columns under their source names and the harmonized columns prefixed boost_.
+    df = dlt.read('yem_boost_silver')
+    for column in ['func', 'func_sub', 'econ', 'econ_sub', 'admin0', 'admin1', 'admin2', 'geo1', 'is_foreign']:
+        df = df.withColumnRenamed(column, f'boost_{column}')
+    return (df
+        .withColumnRenamed('func_tmp', 'Func')
+        .withColumnRenamed('admin1_tmp', 'Admin1')
+        .select('year', 'Func', 'Func_ar', 'Admin1', 'Admin1_ar', 'Econ1', 'Econ1_ar', 'econ2', 'econ2_ar',
+                'Executed', 'Approved',
+                'boost_admin0', 'boost_admin1', 'boost_admin2', 'boost_geo1', 'boost_is_foreign',
+                'boost_func', 'boost_func_sub', 'boost_econ', 'boost_econ_sub')
     )
