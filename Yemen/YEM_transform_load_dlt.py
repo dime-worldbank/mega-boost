@@ -25,7 +25,8 @@ def boost_bronze():
     # English) and Approved, written by YEM_extract_raw_microdata_excel_to_csv.py from the Ministry of Finance's
     # yearly sector workbooks; a new year's file is picked up by the pattern. From 2025 the file carries the year's
     # appropriation of each spending unit as a line of its own: Approved set, Func, Econ1 and econ2 and their
-    # Arabic labels empty (the budget has no sector and no chapter), and Executed 0.
+    # Arabic labels empty (the budget has no sector and no chapter), and Executed 0. A year whose sector sheets are
+    # of another year (2026) has its spending from the budget sheet by unit and chapter, with Func empty.
     return (spark.read
         .format("csv")
         .options(**CSV_READ_OPTIONS)
@@ -56,8 +57,9 @@ def boost_silver():
         # EXP_ECON_TOT_EXP_FOR_EXE has no formula (every cell "..")
         ).withColumn('is_foreign', lit(None).cast('boolean')
         ).withColumn('func_sub',
-            # a budget line (no Econ1): the appropriation has no sector
-            when(col('Econ1').isNull(), lit(None).cast('string'))
+            # a line with no sector (a budget line, or spending of a year without sector sheets): its func is the
+            # catch-all (below), so it takes no sub-function
+            when(col('func_tmp').isNull(), lit(None).cast('string'))
             # an interest line: its func is General public services (below), so it takes no sub-function of
             # another func
             .when(col('Econ1').startswith('Interest'), lit(None).cast('string'))
@@ -96,8 +98,9 @@ def boost_silver():
             .when(col('func_tmp').startswith('Ed'), 'Education')
             # EXP_FUNC_SOC_PRO_EXE  Func,"social p*"
             .when(col('func_tmp').startswith('Social P'), 'Social protection')
-            # the workbook has no residual function; the remaining lines (a "Debt" line that is not interest, a budget
-            # line) go to General public services, the catch-all of the other countries
+            # the workbook has no residual function; the remaining lines (a "Debt" line that is not interest, a line
+            # with no sector: a budget line, or spending of a year without sector sheets) go to General public
+            # services, the catch-all of the other countries
             .otherwise('General public services')
         ).withColumn('econ_sub',
             # EXP_ECON_PEN_CON_EXE  econ2,"social c*"
@@ -133,7 +136,9 @@ def boost_gold():
     # The BOOST tab carries executed amounts only and the Approved sheet has no formula (every cell ".."), so
     # revised is null (D5). Approved comes from the Ministry's budget sheet (2025 on): the year's appropriation
     # of each spending unit on its own line, executed 0; the budget has no sector and no chapter, so func is General
-    # public services and econ Other expenses (the catch-alls), func_sub and econ_sub null.
+    # public services and econ Other expenses (the catch-alls), func_sub and econ_sub null. The 2026 spending
+    # (January-October) has no sector either: func General public services, func_sub null, econ from the chapter.
+    # No function is inferred from the spending unit; YEM_transform_load_dlt_inferred.py does that.
     return (dlt.read('yem_boost_silver')
         .withColumn('country_name', lit(COUNTRY))
         .select('country_name',
@@ -155,7 +160,7 @@ def boost_gold():
 # COMMAND ----------
 
 @dlt.table(name='boost.yem_publish',
-           comment="Yemen's central government expenditure from the Ministry of Finance's yearly sector workbooks, from 2023 on: executed amounts by spending unit, sector and economic chapter (Title V, lending and loan repayments, excluded), with the sector, unit, title and chapter labels in English and Arabic. From 2025 each spending unit's appropriation for the year is a line of its own with no sector or chapter. Columns prefixed boost_ hold the harmonized BOOST classification.")
+           comment="Yemen's central government expenditure from the Ministry of Finance's yearly sector workbooks, from 2023 on: executed amounts by spending unit, sector and economic chapter (Title V, lending and loan repayments, excluded), with the sector, unit, title and chapter labels in English and Arabic. From 2025 each spending unit's appropriation for the year is a line of its own with no sector or chapter. 2026 covers January to October and comes from the budget sheet, by spending unit and economic chapter with no sector. No function is inferred where the source has no sector. Columns prefixed boost_ hold the harmonized BOOST classification.")
 def yem_publish():
     # The silver lines with the raw columns under their source names and the harmonized columns prefixed boost_.
     df = dlt.read('yem_boost_silver')

@@ -27,6 +27,10 @@
 # MAGIC The appropriation is written as one extra line per unit with `Approved` set, `Func`, `Econ1` and `econ2` and their
 # MAGIC Arabic labels empty, and `Executed` 0; a unit with no appropriation gets no line. The notebook also prints the
 # MAGIC units whose executed amounts differ between the budget sheet and the sector sheets.
+# MAGIC
+# MAGIC A file whose sector sheets are not all of its year (the January-October 2026 file carries eleven sector sheets of
+# MAGIC 2025) is not read by sector: its spending is taken from the budget sheet, one row per (unit, chapter) with `Func`
+# MAGIC and `Func_ar` empty, as the budget sheet has no sector. The notebook prints the sheets of another year.
 
 # COMMAND ----------
 
@@ -136,10 +140,9 @@ def normalized(name):
 
 def read_sector(ws, year):
     """One sector sheet -> (rows (sheet, unit position, unit, chapter code, amount) for every chapter including 99
-    and every unit, the units as (Arabic name, English name) in sheet order)."""
+    and every unit, the units as (Arabic name, English name) in sheet order, the year the sheet states)."""
     rows = list(ws.iter_rows(values_only=True))
     sheet_year = rows[YEAR_CELL[0] - 1][YEAR_CELL[1] - 1]
-    assert sheet_year == year, f"{year} '{ws.title}': the sheet says year {sheet_year!r}"
     codes = {j: int(v) for j, v in enumerate(rows[CODE_ROW - 1]) if isinstance(v, (int, float))}
     assert set(codes.values()) == set(CHAPTERS) | {UNCLASSIFIED}, f"{year} '{ws.title}': chapter codes {sorted(codes.values())}"
     recs, units = [], []
@@ -154,19 +157,20 @@ def read_sector(ws, year):
         units.append((r[UNIT_AR_COL - 1], unit))
     else:
         raise AssertionError(f"{year} '{ws.title}': no '{TOTAL_LABEL}' row")
-    return recs, units
+    return recs, units, sheet_year
 
 def read_budget(ws, year, units):
-    """The budget sheet -> one row per unit (English name, Arabic name, appropriation, executed by chapter code),
-    matched to the sector sheets by position; `units` gives, per position, the Arabic spellings seen there, the
-    English name and the Arabic name written."""
+    """The budget sheet -> (one row per unit (English name, Arabic name, appropriation, executed over all chapters),
+    one row per unit and chapter code including 99 (position, English name, Arabic name, code, executed)), matched
+    to the sector sheets by position; `units` gives, per position, the Arabic spellings seen there, the English
+    name and the Arabic name written."""
     rows = list(ws.iter_rows(values_only=True))
     label = f'ربط {year}'
     approved_cols = [j for j, v in enumerate(rows[BUDGET_HEADER_ROW - 1]) if v == label]
     assert len(approved_cols) == 1, f"{year} '{ws.title}': {len(approved_cols)} columns headed {label!r}"
     codes = {j: int(v) for j, v in enumerate(rows[BUDGET_CODE_ROW - 1]) if isinstance(v, (int, float))}
     assert set(codes.values()) == set(CHAPTERS) | {UNCLASSIFIED}, f"{year} '{ws.title}': chapter codes {sorted(codes.values())}"
-    recs = []
+    recs, chapters = [], []
     for i, r in enumerate(rows[BUDGET_FIRST_UNIT_ROW - 1:], start=BUDGET_FIRST_UNIT_ROW):
         name = r[BUDGET_UNIT_COL - 1]
         if name == BUDGET_TOTAL_LABEL:
@@ -177,11 +181,13 @@ def read_budget(ws, year, units):
         assert normalized(name) in spellings, f"{year} '{ws.title}' row {i}: {name!r} is not unit {len(recs) + 1} of the sector sheets {sorted(spellings)}"
         for j in [approved_cols[0], *codes]:
             assert r[j] is None or isinstance(r[j], (int, float)), f"{year} '{ws.title}' row {i} col {j + 1}: {r[j]!r}"
+        chapters += [(len(recs), unit, unit_ar, code, r[j]) for j, code in codes.items()]
         recs.append((unit, unit_ar, r[approved_cols[0]] or 0, sum(r[j] or 0 for j in codes)))
     else:
         raise AssertionError(f"{year} '{ws.title}': no '{BUDGET_TOTAL_LABEL}' row")
     assert len(recs) == len(units), f"{year} '{ws.title}': {len(recs)} units, the sector sheets have {len(units)}"
-    return pd.DataFrame(recs, columns=['Admin1', 'Admin1_ar', 'Approved', 'budget_sheet_executed'])
+    return (pd.DataFrame(recs, columns=['Admin1', 'Admin1_ar', 'Approved', 'budget_sheet_executed']),
+            pd.DataFrame(chapters, columns=['position', 'Admin1', 'Admin1_ar', 'code', 'Executed']))
 
 parsed, written = {}, {}
 for YEAR in YEARS:
@@ -189,10 +195,12 @@ for YEAR in YEARS:
     assert set(SECTOR_FUNC) <= set(wb.sheetnames), f"{YEAR}: sector sheets missing {set(SECTOR_FUNC) - set(wb.sheetnames)}"
     # units: per position, ({Arabic spellings}, English name, Arabic name written), the same list on every sheet; the
     # Arabic name written is the first sector sheet's (Public Services)
-    recs, units = [], []
+    recs, units, other_year = [], [], {}
     for name in SECTOR_FUNC:
-        sector_recs, sector_units = read_sector(wb[name], YEAR)
+        sector_recs, sector_units, sheet_year = read_sector(wb[name], YEAR)
         recs += sector_recs
+        if sheet_year != YEAR:
+            other_year[name] = sheet_year
         if not units:
             units = [({normalized(ar)}, en, normalized(ar)) for ar, en in sector_units]
         else:
@@ -201,19 +209,29 @@ for YEAR in YEARS:
                 spellings.add(normalized(ar))
     long = pd.DataFrame(recs, columns=['sector', 'position', 'Admin1', 'code', 'Executed'])
     long['Admin1_ar'] = long['position'].map(lambda p: units[p][2])
-    budget = read_budget(wb[BUDGET_SHEET], YEAR, units) if BUDGET_SHEET in wb.sheetnames else None
+    budget, budget_chapters = read_budget(wb[BUDGET_SHEET], YEAR, units) if BUDGET_SHEET in wb.sheetnames else (None, None)
     wb.close()
-    parsed[YEAR] = long
-    blanks = int(long['Executed'].isna().sum())
 
-    # The BOOST tab layout: one row per (Func, unit, chapter); the Electricity sector adds to the Economic Affairs
-    # rows of the same unit; a unit stays under a Func only if it has some spending there in the year. A unit is its
-    # English and Arabic name: the two entities named "Yemen Studies and Research Center" keep separate rows.
-    long = long[long['code'] != UNCLASSIFIED]
-    df = (long.assign(Func=long['sector'].map(SECTOR_FUNC))
-              .groupby(['Func', 'Admin1', 'Admin1_ar', 'code'], sort=False)['Executed'].sum(min_count=1)
-              .reset_index())
-    has_spending = df.groupby(['Func', 'Admin1', 'Admin1_ar'])['Executed'].transform(lambda s: s.fillna(0).ne(0).any())
+    if not other_year:
+        # The BOOST tab layout: one row per (Func, unit, chapter); the Electricity sector adds to the Economic Affairs
+        # rows of the same unit; a unit stays under a Func only if it has some spending there in the year. A unit is
+        # its English and Arabic name: the two entities named "Yemen Studies and Research Center" keep separate rows.
+        parsed[YEAR] = long
+        long = long[long['code'] != UNCLASSIFIED]
+        df = (long.assign(Func=long['sector'].map(SECTOR_FUNC))
+                  .groupby(['Func', 'Admin1', 'Admin1_ar', 'code'], sort=False)['Executed'].sum(min_count=1)
+                  .reset_index())
+        has_spending = df.groupby(['Func', 'Admin1', 'Admin1_ar'])['Executed'].transform(lambda s: s.fillna(0).ne(0).any())
+    else:
+        # Sector sheets of another year: the spending is the budget sheet's, one row per (unit, chapter) with no
+        # sector; a unit is written only if it has some spending in the year.
+        assert budget is not None, f"{YEAR}: sector sheets of another year {other_year} and no budget sheet"
+        print(f"{YEAR}: sector sheets of another year, not read: {other_year}; spending taken from the budget sheet, with no sector")
+        parsed[YEAR] = long = budget_chapters
+        long = long[long['code'] != UNCLASSIFIED]
+        df = long.assign(Func=None)[['Func', 'Admin1', 'Admin1_ar', 'code', 'Executed']].reset_index(drop=True)
+        has_spending = df.groupby(['Admin1', 'Admin1_ar'])['Executed'].transform(lambda s: s.fillna(0).ne(0).any())
+    blanks = int(parsed[YEAR]['Executed'].isna().sum())
     df = df[has_spending].reset_index(drop=True)
     df['Year'] = YEAR
     df['Func_ar'] = df['Func'].map(FUNC_AR)
@@ -236,6 +254,8 @@ for YEAR in YEARS:
         no_spending = budgeted[~budgeted['Admin1'].isin(df['Admin1'])]
         print(f"{YEAR}: budget sheet: {len(budgeted)} budget lines ({budgeted['Admin1'].nunique()} units), approved {budgeted['Approved'].sum():,.2f}; "
               f"of which {len(no_spending)} lines of units with no spending in the year, approved {no_spending['Approved'].sum():,.2f}")
+
+    if budget is not None and not other_year:
         # Executed as the budget sheet states it per unit against the sector sheets.
         by_unit = budget.groupby('Admin1', sort=False)[['budget_sheet_executed']].sum()
         by_unit['sector_sheets'] = parsed[YEAR].groupby('Admin1')['Executed'].sum().reindex(by_unit.index).fillna(0)
@@ -247,7 +267,7 @@ for YEAR in YEARS:
 
     year_path = OUT_DIR / f"{YEAR}.csv"
     written[YEAR].to_csv(year_path, index=False, float_format="%.17g", lineterminator="\n", encoding="utf-8")
-    print(f"{YEAR}: {len(long) // len(CHAPTERS):,} unit x sector rows read ({blanks} blank cells); wrote {year_path}: "
-          f"{len(written[YEAR]):,} rows, {df[['Func', 'Admin1']].drop_duplicates().shape[0]} unit x Func pairs, "
+    print(f"{YEAR}: {len(long) // len(CHAPTERS):,} {'units (budget sheet)' if other_year else 'unit x sector rows'} read ({blanks} blank cells); wrote {year_path}: "
+          f"{len(written[YEAR]):,} rows, {df[['Func', 'Admin1']].drop_duplicates().shape[0]} unit x Func pairs (Func empty if no sector), "
           f"{written[YEAR]['Approved'].notna().sum()} budget lines; "
           f"executed {written[YEAR]['Executed'].sum():,.2f} (unclassified, not written: {parsed[YEAR].loc[parsed[YEAR]['code'] == UNCLASSIFIED, 'Executed'].sum():,.2f})")
