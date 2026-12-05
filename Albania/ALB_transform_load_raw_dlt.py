@@ -415,7 +415,9 @@ def alb_boost_gold():
     return df_before_2023.unionByName(df_from_2023).drop("id").filter(col('transfer') == 'Excluding transfers')
 
 
-@dlt.table(name='boost.alb_publish',
+# Lives in sboost4 alongside the vboost4 volume holding its Excel export: the DDH harvester only
+# publishes files from a volume in the table's own schema
+@dlt.table(name='sboost4.alb_publish',
            comment='The Ministry of Finance of Albania together with the World Bank developed and published a BOOST platform obtained from the National Treasury System in order to facilitate access to the detailed public finance data for comprehensive budget analysis. In this context, the Albania BOOST Public Finance Portal aims to strengthen the disclosure and demand for availability of public finance information at all level of government in the country from 2010 onward.Note that 2020 execution only covers 6 months.')
 def alb_publish():
     alb_silver_from_2023 = dlt.read(f'alb_2023_onward_boost_silver').drop('id','src','program1', 'func3_n', 'program_tmp')
