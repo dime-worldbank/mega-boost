@@ -361,6 +361,7 @@ ALTER TABLE {TARGET_TABLE} SET TAGS (
     'domain' = 'Budget',
     'subdomain' = 'Budget & Cost Accounting',
     'excel_link' = '{OUTPUT_FILE_PATH}',
+    'excel_link_name' = 'Albania BOOST Expenditure and Revenue',
     'license' = 'Creative Commons Attribution-Non Commercial 4.0',
     'topics' = 'Economic Growth, Macroeconomic and Structural Policies, Public Sector Management',
     'coverage_year_start' = '{coverage_start}',
