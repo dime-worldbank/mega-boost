@@ -37,7 +37,6 @@ ALTER TABLE {TARGET_TABLE} SET TAGS (
     'category' = 'Public Sector',
     'subcategory' = 'Financial Management',
     'frequency' = 'Annually',
-    # Only the collection BOOST Harmonized is already in on DDH; the harvester now publishes this tag as-is
     'collections' = 'BOOST - Public Expenditure Database',
     'source' = 'BOOST',
     'domain' = 'Budget',
