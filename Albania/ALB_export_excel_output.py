@@ -32,7 +32,8 @@ CCI_FILE_PATH = f"{TOP_DIR}/Workspace/cci_csv/ALB/Executed.csv"
 
 OUTPUT_FILE_PATH = f"{OUTPUT_DIR}/Albania BOOST.xlsx"
 SOURCE_FILE_PATH = f"{INPUT_DIR}/Albania BOOST.xlsx"
-TARGET_TABLE = 'prd_mega.boost.alb_publish'
+# Must share a schema with the OUTPUT_DIR volume: the DDH harvester only publishes files from a volume in the table's own schema
+TARGET_TABLE = 'prd_mega.sboost4.alb_publish'
 TARGET_TABLE_REVENUE = 'prd_mega.boost_intermediate.alb_boost_rev_gold'
 OUTPUT_MISSING_DESC_FILE_PATH = f"{OUTPUT_DIR}/Albania_missing_code_descriptions.xlsx"
 TAG_MAPPING_PATH = "../quality/tag_code_mapping.csv"
@@ -348,6 +349,7 @@ coverage_country = "Albania"
 tagging_sql = f"""
 ALTER TABLE {TARGET_TABLE} SET TAGS (
     'name' = 'Albania BOOST platform',
+    'destinations' = 'dataexplorer, ddh',
     'ddh_dataset_id' = "0038087",
     'subject' = 'Finance',
     'classification' = 'Public',
@@ -359,6 +361,7 @@ ALTER TABLE {TARGET_TABLE} SET TAGS (
     'domain' = 'Budget',
     'subdomain' = 'Budget & Cost Accounting',
     'excel_link' = '{OUTPUT_FILE_PATH}',
+    'excel_link_name' = 'Albania BOOST Expenditure and Revenue',
     'license' = 'Creative Commons Attribution-Non Commercial 4.0',
     'topics' = 'Economic Growth, Macroeconomic and Structural Policies, Public Sector Management',
     'coverage_year_start' = '{coverage_start}',
