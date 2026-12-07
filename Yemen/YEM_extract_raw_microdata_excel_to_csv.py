@@ -12,10 +12,10 @@
 # MAGIC `raw_microdata_csv/Yemen`. Every year whose file sits in
 # MAGIC `Data from authorities/Yemen/` is processed; a new year needs no change here unless the layout changes.
 # MAGIC
-# MAGIC As in the `BOOST` tab: the Electricity sector is counted under *Economic Affairs*; the *Unclassified Expenditures*
-# MAGIC column (chapter 99) is not carried over; a unit appears under a sector only in the years it has spending there,
-# MAGIC and then with all eighteen chapters, zeros included (the tab also lists seven units with no spending at all;
-# MAGIC those zero rows are not reproduced).
+# MAGIC As in the `BOOST` tab: the Electricity sector is counted under *Economic Affairs*; a unit appears under a sector only
+# MAGIC in the years it has spending there, and then with all its chapters, zeros included (the tab also lists seven units
+# MAGIC with no spending at all; those zero rows are not reproduced). The *Unclassified Expenditures* column (chapter 99,
+# MAGIC spending recorded without an economic chapter) is not carried over, as in the `BOOST` tab.
 # MAGIC
 # MAGIC The Arabic labels translate the English ones one to one, from the tables below (`FUNC_AR`, `ECON1_AR`, `CHAPTERS`)
 # MAGIC and, for units, from the sheets: `Admin1_ar` is the unit's name on the Public Services sheet of the year, whichever
@@ -24,13 +24,24 @@
 # MAGIC
 # MAGIC From the 2025 file on, a first sheet links the budget with execution: every unit once, with the year's
 # MAGIC appropriation (one figure per unit, no sector and no chapter) and its executed amounts by chapter over all sectors.
-# MAGIC The appropriation is written as one extra line per unit with `Approved` set, `Func`, `Econ1` and `econ2` and their
-# MAGIC Arabic labels empty, and `Executed` 0; a unit with no appropriation gets no line. The notebook also prints the
-# MAGIC units whose executed amounts differ between the budget sheet and the sector sheets.
+# MAGIC The budget is written as lines of its own, `Approved` set, `Econ1` and `econ2` and their Arabic labels empty,
+# MAGIC `Executed` 0. Where the year has budget details (`YYYY_budget_details.xlsx`, sheet `قطاعات مع الجهات`), there is
+# MAGIC one line per budget details line (unit x sector) with `Func` set, its Titles I-IV, central and local: Title V
+# MAGIC (lending, loan repayments) and unclassified amounts are left out, as they are of the spending. Otherwise there is one
+# MAGIC line per unit with the budget sheet's appropriation, which covers every title, and `Func` empty; a unit with no
+# MAGIC appropriation gets no line. The notebook also prints the units whose executed amounts differ between the budget
+# MAGIC sheet and the sector sheets.
 # MAGIC
 # MAGIC A file whose sector sheets are not all of its year (the January-October 2026 file carries eleven sector sheets of
 # MAGIC 2025) is not read by sector: its spending is taken from the budget sheet, one row per (unit, chapter) with `Func`
 # MAGIC and `Func_ar` empty, as the budget sheet has no sector. The notebook prints the sheets of another year.
+# MAGIC
+# MAGIC Lines with no sector (the budget lines, and the spending of a year without sector sheets) carry `Func_mapped`, the
+# MAGIC sector of their unit, where the unit has exactly one: in a year with sector sheets, the sector under which the unit
+# MAGIC spends that year (lines other than interest, which goes to General public services whatever the sector, and Title
+# MAGIC V; unclassified spending included); in a year without, the sector the budget details list the unit under,
+# MAGIC matched on its Arabic name. `Func` stays as the source has it. The
+# MAGIC notebook prints the units left without a sector and why.
 
 # COMMAND ----------
 
@@ -112,7 +123,7 @@ ECON1_AR = {
     'Acquisition on non financial assets': 'الباب الرابع',
     'Assets and liabilities': 'الباب الخامس',
 }
-UNCLASSIFIED = 99  # "Unclassified Expenditures" (column AB): parsed for the summary check, not written
+UNCLASSIFIED = 99  # "Unclassified Expenditures" (column AB): spending recorded without an economic chapter, not written
 
 # Sector sheet layout: the year in B3; chapter codes in row 8; spending units from row 11, Arabic name in
 # column C and English name in column D, down to the row whose English name is "Total".
@@ -131,12 +142,78 @@ BUDGET_HEADER_ROW, BUDGET_CODE_ROW, BUDGET_FIRST_UNIT_ROW = 4, 6, 7
 BUDGET_UNIT_COL = 5
 BUDGET_TOTAL_LABEL = 'الإجمالي'
 
-OUT_COLS = ['Year', 'Func', 'Func_ar', 'Admin1', 'Admin1_ar', 'Econ1', 'Econ1_ar', 'econ2', 'econ2_ar', 'Executed', 'Approved']
+# Budget details ("Details of the YYYY Budget", saved as YYYY_budget_details.xlsx), read for a year without sector
+# sheets of its own, for the unit -> sector map only: sheet 'قطاعات مع الجهات' lists from row 7 each sector on a
+# numbered row (column A) followed by its units (column B), down to the grand total; a row that repeats its sector's
+# number, or whose name begins 'الاعتمادات المركزية', is that sector's share of the central appropriations, the unit
+# 'الاعتمادات المركزية' of the budget sheet.
+BUDGET_DETAILS_FILE = '{year}_budget_details.xlsx'
+BUDGET_DETAILS_SHEET = 'قطاعات مع الجهات'
+BUDGET_DETAILS_FIRST_ROW = 7
+BUDGET_DETAILS_TOTAL_LABEL = 'الإجمالي العام'
+# Columns, in thousands of rials: C the line's total (central + local); D central unclassified; I central Title V;
+# O local total (the local authority has Titles I-IV only).
+BUDGET_DETAILS_TOTAL_COL, BUDGET_DETAILS_UNCLASSIFIED_COL, BUDGET_DETAILS_TITLE_V_COL, BUDGET_DETAILS_LOCAL_TOTAL_COL = 3, 4, 9, 15
+BUDGET_DETAILS_UNIT = 1000
+CENTRAL_APPROPRIATIONS = 'الاعتمادات المركزية'
+# Budget details sector -> Func, as SECTOR_FUNC labels the sector sheets (the Electricity sector under Economic Affairs).
+DETAILS_SECTOR_FUNC = {
+    'الخدمات العامة': 'General Public Services',
+    'الدفاع': 'Defense',
+    'النظام العام وشئون السلامه العامة': 'Public Safety',
+    'قطاع الشئون الاقتصادية': 'Economic Affairs',
+    'حماية البيئة': 'Environment',
+    'قطاع السكان ومرافق المجتمع': 'Population and Community Development',
+    'قطاع الصحة': 'Health',
+    'الترفيه والثقافة والدين': 'Culture and arts',
+    'قطاع التعليم': 'Education',
+    'قطاع الحماية الاجتماعية': 'Social Protection',
+    'قطاع الكهرباء': 'Economic Affairs',
+    'قطاع الدين العام': 'Debt',
+}
+
+# The BOOST tab's columns in its order, then the columns it does not have
+OUT_COLS = ['Year', 'Func', 'Admin1', 'Econ1', 'econ2', 'Executed', 'Approved', 'Func_mapped', 'Func_ar', 'Admin1_ar', 'Econ1_ar', 'econ2_ar']
 
 # COMMAND ----------
 
 def normalized(name):
     return ' '.join(str(name).split())
+
+def arabic_key(name):
+    """An Arabic name for matching across files: hamza forms of alef, taa marbuta and alef maqsura unified, tatweel,
+    spaces and punctuation dropped."""
+    s = normalized(name)
+    for a, b in (('أ', 'ا'), ('إ', 'ا'), ('آ', 'ا'), ('ة', 'ه'), ('ى', 'ي'), ('ـ', '')):
+        s = s.replace(a, b)
+    return ''.join(ch for ch in s if ch.isalnum())
+
+def read_budget_details(path):
+    """The budget details' sectors-with-units sheet -> (rows (unit Arabic name, Func, Titles I-IV central and local,
+    unclassified, Title V), one per unit line, in rials; the Title V and unclassified amounts of the sector rows)."""
+    ws = load_workbook(path, read_only=True, data_only=True)[BUDGET_DETAILS_SHEET]
+    recs, sectors, number, func = [], [], None, None
+    for i, r in enumerate(ws.iter_rows(min_row=BUDGET_DETAILS_FIRST_ROW, values_only=True), start=BUDGET_DETAILS_FIRST_ROW):
+        if BUDGET_DETAILS_TOTAL_LABEL in (normalized(r[0]), normalized(r[1])):
+            break
+        if r[1] is None:
+            continue
+        name = normalized(r[1])
+        amounts = [v if isinstance(v, (int, float)) else 0 for v in r[BUDGET_DETAILS_TOTAL_COL - 1:BUDGET_DETAILS_LOCAL_TOTAL_COL]]
+        total, unclassified, title_v = (amounts[c - BUDGET_DETAILS_TOTAL_COL] * BUDGET_DETAILS_UNIT for c in
+                                        (BUDGET_DETAILS_TOTAL_COL, BUDGET_DETAILS_UNCLASSIFIED_COL, BUDGET_DETAILS_TITLE_V_COL))
+        if isinstance(r[0], (int, float)) and int(r[0]) != number:
+            assert name in DETAILS_SECTOR_FUNC, f"{path.name} row {i}: sector {name!r} not in DETAILS_SECTOR_FUNC"
+            number, func = int(r[0]), DETAILS_SECTOR_FUNC[name]
+            sectors.append((name, total, unclassified, title_v))
+            continue
+        assert func is not None, f"{path.name} row {i}: unit {name!r} before the first sector"
+        unit = CENTRAL_APPROPRIATIONS if isinstance(r[0], (int, float)) or name.startswith(CENTRAL_APPROPRIATIONS) else name
+        recs.append((unit, func, total - unclassified - title_v, unclassified, title_v))
+    else:
+        raise AssertionError(f"{path.name}: no '{BUDGET_DETAILS_TOTAL_LABEL}' row")
+    return (pd.DataFrame(recs, columns=['name', 'Func', 'Approved', 'unclassified', 'title_v']),
+            pd.DataFrame(sectors, columns=['name', 'total', 'unclassified', 'title_v']))
 
 def read_sector(ws, year):
     """One sector sheet -> (rows (sheet, unit position, unit, chapter code, amount) for every chapter including 99
@@ -217,6 +294,7 @@ for YEAR in YEARS:
         # rows of the same unit; a unit stays under a Func only if it has some spending there in the year. A unit is
         # its English and Arabic name: the two entities named "Yemen Studies and Research Center" keep separate rows.
         parsed[YEAR] = long
+        sector_lines = long.assign(Func=long['sector'].map(SECTOR_FUNC))
         long = long[long['code'] != UNCLASSIFIED]
         df = (long.assign(Func=long['sector'].map(SECTOR_FUNC))
                   .groupby(['Func', 'Admin1', 'Admin1_ar', 'code'], sort=False)['Executed'].sum(min_count=1)
@@ -240,20 +318,70 @@ for YEAR in YEARS:
     df['econ2'] = df['code'].map(lambda c: CHAPTERS[c][1])
     df['econ2_ar'] = df['code'].map(lambda c: CHAPTERS[c][2])
     df['Approved'] = float('nan')
+
+    # The budget details of the year, if delivered: units matched to the budget sheet's on their Arabic names.
+    details_path = BASE / BUDGET_DETAILS_FILE.format(year=YEAR)
+    details, details_sectors = read_budget_details(details_path) if details_path.exists() else (None, None)
+    if details is not None:
+        unit_by_key = {arabic_key(ar): (en, ar) for _, en, ar in units}
+        unmatched = details[~details['name'].map(arabic_key).isin(unit_by_key)]['name'].unique()
+        assert not len(unmatched), f"{YEAR}: budget details units not in the budget sheet: {list(unmatched)}"
+
+    # The sector of each unit, for the lines with no sector: unit Arabic key -> the one Func it has, else None.
+    if not other_year:
+        spent = sector_lines[sector_lines['Executed'].fillna(0).ne(0) & (sector_lines['code'] != 32) & (sector_lines['code'] % 10 != 5)]
+        unit_funcs = spent.groupby(spent['Admin1_ar'].map(arabic_key))['Func'].agg(lambda s: sorted(set(s)))
+        map_source = 'its spending on the sector sheets'
+    else:
+        assert details is not None, f"{YEAR}: no sector sheets of the year and no budget details file {details_path.name}"
+        unit_funcs = details.groupby(details['name'].map(arabic_key))['Func'].agg(lambda s: sorted(set(s)))
+        map_source = 'the budget details'
+    def func_mapped(frame):
+        return frame['Admin1_ar'].map(lambda a: (lambda f: f[0] if isinstance(f, list) and len(f) == 1 else None)(unit_funcs.get(arabic_key(a))))
+    df['Func_mapped'] = func_mapped(df) if other_year else None
     written[YEAR] = df[OUT_COLS]
 
-    if budget is not None:
+    if details is not None:
+        # The budget lines: one per budget details line (unit x sector), its Titles I-IV, central and local; Title V
+        # (lending, loan repayments) and unclassified spending are left out, as they are of the spending lines; Econ1
+        # and econ2 empty, Executed 0.
+        lines = details[details['Approved'] != 0]
+        unit = lines['name'].map(lambda n: unit_by_key[arabic_key(n)])
+        approved = pd.DataFrame({'Year': YEAR, 'Func': lines['Func'], 'Func_ar': lines['Func'].map(FUNC_AR),
+                                 'Admin1': unit.map(lambda u: u[0]), 'Admin1_ar': unit.map(lambda u: u[1]),
+                                 'Econ1': None, 'Econ1_ar': None, 'econ2': None, 'econ2_ar': None, 'Func_mapped': None,
+                                 'Executed': 0.0, 'Approved': lines['Approved']})
+        written[YEAR] = pd.concat([written[YEAR], approved[OUT_COLS]], ignore_index=True)
+        print(f"{YEAR}: budget lines from {details_path.name}: {len(lines)} (unit x sector), Titles I-IV {lines['Approved'].sum():,.2f}; "
+              f"left out: Title V {details_sectors['title_v'].sum():,.2f}, unclassified {details_sectors['unclassified'].sum():,.2f}; "
+              f"budget details total {details_sectors['total'].sum():,.2f}"
+              + (f", budget sheet appropriation {budget['Approved'].sum():,.2f} (all titles, not used)" if budget is not None else ''))
+    elif budget is not None:
         # The appropriation is one figure per unit, with no sector and no chapter: one line per unit with Func, Econ1
-        # and econ2 empty and Executed 0. Units are English names, as the pipeline sees them (two distinct Arabic
-        # entities share the name "Yemen Studies and Research Center").
+        # and econ2 empty and Executed 0; it covers every title, Title V and unclassified spending included. Units are
+        # English names, as the pipeline sees them (two distinct Arabic entities share the name "Yemen Studies and
+        # Research Center").
         budgeted = budget[budget['Approved'] != 0]
         approved = pd.DataFrame({'Year': YEAR, 'Func': None, 'Func_ar': None, 'Admin1': budgeted['Admin1'],
                                  'Admin1_ar': budgeted['Admin1_ar'], 'Econ1': None, 'Econ1_ar': None, 'econ2': None,
                                  'econ2_ar': None, 'Executed': 0.0, 'Approved': budgeted['Approved']})
+        approved['Func_mapped'] = func_mapped(approved)
         written[YEAR] = pd.concat([written[YEAR], approved[OUT_COLS]], ignore_index=True)
         no_spending = budgeted[~budgeted['Admin1'].isin(df['Admin1'])]
         print(f"{YEAR}: budget sheet: {len(budgeted)} budget lines ({budgeted['Admin1'].nunique()} units), approved {budgeted['Approved'].sum():,.2f}; "
               f"of which {len(no_spending)} lines of units with no spending in the year, approved {no_spending['Approved'].sum():,.2f}")
+
+    no_sector = written[YEAR][written[YEAR]['Func'].isna()]
+    if len(no_sector):
+        unmapped = no_sector[no_sector['Func_mapped'].isna()]
+        print(f"{YEAR}: lines with no sector: {len(no_sector):,} (executed {no_sector['Executed'].sum():,.2f}, approved "
+              f"{no_sector['Approved'].sum():,.2f}); sector from {map_source} for {len(no_sector) - len(unmapped):,}; left without: "
+              f"executed {unmapped['Executed'].sum():,.2f}, approved {unmapped['Approved'].sum():,.2f}")
+        for (en, ar), u in unmapped.groupby(['Admin1', 'Admin1_ar'], sort=False):
+            funcs = unit_funcs.get(arabic_key(ar))
+            why = f"several sectors {funcs}" if isinstance(funcs, list) else 'no sector'
+            if u['Executed'].sum() or u['Approved'].sum():
+                print(f"    {en!r}: {why}; executed {u['Executed'].sum():,.2f}, approved {u['Approved'].sum():,.2f}")
 
     if budget is not None and not other_year:
         # Executed as the budget sheet states it per unit against the sector sheets.

@@ -24,9 +24,11 @@ def boost_bronze():
     # econ2, Executed -- plus each label in Arabic (Func_ar, Admin1_ar, Econ1_ar, econ2_ar, one to one with the
     # English) and Approved, written by YEM_extract_raw_microdata_excel_to_csv.py from the Ministry of Finance's
     # yearly sector workbooks; a new year's file is picked up by the pattern. From 2025 the file carries the year's
-    # appropriation of each spending unit as a line of its own: Approved set, Func, Econ1 and econ2 and their
-    # Arabic labels empty (the budget has no sector and no chapter), and Executed 0. A year whose sector sheets are
-    # of another year (2026) has its spending from the budget sheet by unit and chapter, with Func empty.
+    # budget as lines of their own (Approved set, Econ1 and econ2 empty, Executed 0): where the year has budget
+    # details (2026), one per unit x sector with Func set, Titles I-IV only (Title V and unclassified left out, as
+    # from the spending); otherwise (2025) one per unit with Func empty, every title included. A year whose sector
+    # sheets are of another year (2026) has its spending from the budget sheet by unit and chapter, with Func empty.
+    # Lines with no Func carry Func_mapped, their unit's sector where it has exactly one. This version does not use it.
     return (spark.read
         .format("csv")
         .options(**CSV_READ_OPTIONS)
@@ -125,6 +127,16 @@ def boost_silver():
             # Other expenses = Total - the seven categories (row 22; the sheet's cell is written as the total itself,
             # verification.md X1). The seven cover every Title I-IV line, so only a budget line (no chapter) reaches here.
             .otherwise('Other expenses')
+        ).withColumn('rigidity',
+            # a budget line (no chapter): the appropriation has no rigidity
+            when(col('Econ1').isNull(), lit(None).cast('string'))
+            # EXP_ECON_HIG_RIG_EXE (row 295): with the sheet's other components ".." (and its subnational test "..">0
+            # true), Wage bill + Social benefits (the MAX of rows 17-20) + Interest on debt
+            .when(col('econ').isin('Wage bill', 'Social benefits', 'Interest on debt'), 'High')
+            # EXP_ECON_MED_RIG_EXE (row 296): Subsidies (the MAX of rows 15-16)
+            .when(col('econ') == 'Subsidies', 'Medium')
+            # EXP_ECON_LOW_RIG_EXE (row 297): Total - High - Medium
+            .otherwise('Low')
         )
     )
 
@@ -134,11 +146,11 @@ def boost_silver():
 @dlt.table(name='yem_boost_gold')
 def boost_gold():
     # The BOOST tab carries executed amounts only and the Approved sheet has no formula (every cell ".."), so
-    # revised is null (D5). Approved comes from the Ministry's budget sheet (2025 on): the year's appropriation
-    # of each spending unit on its own line, executed 0; the budget has no sector and no chapter, so func is General
-    # public services and econ Other expenses (the catch-alls), func_sub and econ_sub null. The 2026 spending
-    # (January-October) has no sector either: func General public services, func_sub null, econ from the chapter.
-    # No function is inferred from the spending unit; YEM_transform_load_dlt_inferred.py does that.
+    # revised is null (D5). Approved is on lines of its own, executed 0, econ Other expenses (the budget has no
+    # chapter): 2026 from the budget details, per unit x sector, Titles I-IV, func from the sector; 2025 from the
+    # budget sheet, per unit, every title (Title V and unclassified cannot be separated), no sector, so func General
+    # public services. The 2026 spending (January-October) has no sector: func General public services, func_sub
+    # null, econ from the chapter. No function is inferred; YEM_transform_load_dlt_inferred.py does that.
     return (dlt.read('yem_boost_silver')
         .withColumn('country_name', lit(COUNTRY))
         .select('country_name',
@@ -154,23 +166,42 @@ def boost_gold():
                 'func',
                 'func_sub',
                 'econ',
-                'econ_sub')
+                'econ_sub',
+                'rigidity')
     )
 
 # COMMAND ----------
 
-@dlt.table(name='boost.yem_publish',
-           comment="Yemen's central government expenditure from the Ministry of Finance's yearly sector workbooks, from 2023 on: executed amounts by spending unit, sector and economic chapter (Title V, lending and loan repayments, excluded), with the sector, unit, title and chapter labels in English and Arabic. From 2025 each spending unit's appropriation for the year is a line of its own with no sector or chapter. 2026 covers January to October and comes from the budget sheet, by spending unit and economic chapter with no sector. No function is inferred where the source has no sector. Columns prefixed boost_ hold the harmonized BOOST classification.")
-def yem_publish():
-    # The silver lines with the raw columns under their source names and the harmonized columns prefixed boost_.
-    df = dlt.read('yem_boost_silver')
-    for column in ['func', 'func_sub', 'econ', 'econ_sub', 'admin0', 'admin1', 'admin2', 'geo1', 'is_foreign']:
-        df = df.withColumnRenamed(column, f'boost_{column}')
-    return (df
+def publish_lines(lines):
+    """Silver lines with the raw columns under their source names and the harmonized columns prefixed boost_."""
+    for column in ['func', 'func_sub', 'econ', 'econ_sub', 'rigidity', 'admin0', 'admin1', 'admin2', 'geo1', 'is_foreign']:
+        lines = lines.withColumnRenamed(column, f'boost_{column}')
+    return (lines
         .withColumnRenamed('func_tmp', 'Func')
+        .withColumnRenamed('func_sector', 'Func_sector')
         .withColumnRenamed('admin1_tmp', 'Admin1')
-        .select('year', 'Func', 'Func_ar', 'Admin1', 'Admin1_ar', 'Econ1', 'Econ1_ar', 'econ2', 'econ2_ar',
-                'Executed', 'Approved',
+        .withColumnRenamed('year', 'Year'))
+
+@dlt.table(name='boost.yem_publish_expenditure',
+           comment="Yemen's central government spending from the Ministry of Finance's yearly expenditure workbooks, from 2023 on: executed amounts by spending unit, sector and economic chapter, with the sector, unit, title and chapter labels in English and Arabic. Title V (lending and loan repayments) and unclassified spending are excluded. 2026 covers January to October and comes from the budget sheet, by spending unit and economic chapter with no sector. No sector is inferred where the source has none (2026): those lines are under the catch-all function. Columns prefixed boost_ hold the harmonized BOOST classification.")
+def yem_publish_expenditure():
+    # The spending lines: the BOOST tab's columns in its order, then the columns it does not have, then the
+    # harmonized columns prefixed boost_.
+    return (publish_lines(dlt.read('yem_boost_silver').filter(col('Approved').isNull()))
+        .select('Year', 'Func', 'Admin1', 'Econ1', 'econ2', 'Executed',
+                'Func_ar', 'Admin1_ar', 'Econ1_ar', 'econ2_ar',
                 'boost_admin0', 'boost_admin1', 'boost_admin2', 'boost_geo1', 'boost_is_foreign',
-                'boost_func', 'boost_func_sub', 'boost_econ', 'boost_econ_sub')
+                'boost_func', 'boost_func_sub', 'boost_econ', 'boost_econ_sub', 'boost_rigidity')
+    )
+
+@dlt.table(name='boost.yem_publish_budget',
+           comment="Yemen's central government budget (approved) from the Ministry of Finance: 2026 from the budget details, by spending unit and sector, Titles I-IV (central and local) only, matching the spending's coverage; 2025 from the budget sheet of the expenditure workbook, one figure per spending unit with no sector, which includes Title V and unclassified amounts. The budget lines carry no economic breakdown. No sector is inferred where the source has none (2025): those lines are under the catch-all function. Columns prefixed boost_ hold the harmonized BOOST classification.")
+def yem_publish_budget():
+    # The budget lines: unit and sector (where the source has one) and the appropriation; they have no economic
+    # chapter, so no econ, econ_sub or rigidity.
+    return (publish_lines(dlt.read('yem_boost_silver').filter(col('Approved').isNotNull()))
+        .select('Year', 'Func', 'Admin1', 'Approved',
+                'Func_ar', 'Admin1_ar',
+                'boost_admin0', 'boost_admin1', 'boost_admin2', 'boost_geo1', 'boost_is_foreign',
+                'boost_func', 'boost_func_sub')
     )
