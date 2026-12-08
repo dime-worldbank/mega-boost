@@ -25,8 +25,9 @@ def boost_bronze():
     # English) and Approved, written by YEM_extract_raw_microdata_excel_to_csv.py from the Ministry of Finance's
     # yearly sector workbooks; a new year's file is picked up by the pattern. From 2025 the file carries the year's
     # budget as lines of their own (Approved set, Econ1 and econ2 empty, Executed 0): where the year has budget
-    # details (2026), one per unit x sector with Func set, Titles I-IV only (Title V and unclassified left out, as
-    # from the spending); otherwise (2025) one per unit with Func empty, every title included. A year whose sector
+    # details (2026), one per unit x sector with Func set, Titles I-IV and unclassified (Title V left out, as from
+    # the spending); otherwise (2025) one per unit with Func empty, every title included. Unclassified spending
+    # (recorded with no economic chapter) is a chapter of its own, Econ1 "Unclassified". A year whose sector
     # sheets are of another year (2026) has its spending from the budget sheet by unit and chapter, with Func empty.
     # Lines with no Func carry Func_mapped, their unit's sector where it has exactly one.
     return (spark.read
@@ -127,7 +128,8 @@ def boost_silver():
             # EXP_ECON_INT_DEB_EXE  Econ1,"int*"
             .when(col('Econ1').startswith('Interest'), 'Interest on debt')
             # Other expenses = Total - the seven categories (row 22; the sheet's cell is written as the total itself,
-            # verification.md X1). The seven cover every Title I-IV line, so only a budget line (no chapter) reaches here.
+            # verification.md X1). The seven cover every Title I-IV line, so only an unclassified line (Econ1 "Unclassified")
+            # and a budget line (no chapter) reach here.
             .otherwise('Other expenses')
         ).withColumn('rigidity',
             # a budget line (no chapter): the appropriation has no rigidity
@@ -183,7 +185,7 @@ def publish_lines(lines):
         .withColumnRenamed('year', 'Year'))
 
 @dlt.table(name='boost.yem_publish_expenditure',
-           comment="Yemen's central government spending from the Ministry of Finance's yearly expenditure workbooks, from 2023 on: executed amounts by spending unit, sector and economic chapter, with the sector, unit, title and chapter labels in English and Arabic. Title V (lending and loan repayments) and unclassified spending are excluded. 2026 covers January to October and comes from the budget sheet, by spending unit and economic chapter with no sector. Where the source has no sector (2026), the function follows the sector the 2026 budget details list the spending unit under; Func keeps the source's value and Func_sector is the sector used. Columns prefixed boost_ hold the harmonized BOOST classification.")
+           comment="Yemen's central government spending from the Ministry of Finance's yearly expenditure workbooks, from 2023 on: executed amounts by spending unit, sector and economic chapter, with the sector, unit, title and chapter labels in English and Arabic. Title V (lending and loan repayments) is excluded; unclassified spending (recorded with no economic chapter) is included under Econ1 Unclassified, as Other expenses. 2026 covers January to October and comes from the budget sheet, by spending unit and economic chapter with no sector. Where the source has no sector (2026), the function follows the sector the 2026 budget details list the spending unit under; Func keeps the source's value and Func_sector is the sector used. Columns prefixed boost_ hold the harmonized BOOST classification.")
 def yem_publish_expenditure():
     # The spending lines: the BOOST tab's columns in its order, then the columns it does not have, then the
     # harmonized columns prefixed boost_.
@@ -195,7 +197,7 @@ def yem_publish_expenditure():
     )
 
 @dlt.table(name='boost.yem_publish_budget',
-           comment="Yemen's central government budget (approved) from the Ministry of Finance: 2026 from the budget details, by spending unit and sector, Titles I-IV (central and local) only, matching the spending's coverage; 2025 from the budget sheet of the expenditure workbook, one figure per spending unit with no sector, which includes Title V and unclassified amounts. The budget lines carry no economic breakdown. Where the source has no sector (2025), the function follows the sector the spending unit spends under on the 2025 sector sheets; Func keeps the source's value and Func_sector is the sector used. Columns prefixed boost_ hold the harmonized BOOST classification.")
+           comment="Yemen's central government budget (approved) from the Ministry of Finance: 2026 from the budget details, by spending unit and sector, Titles I-IV and unclassified amounts (central and local), matching the spending's coverage; 2025 from the budget sheet of the expenditure workbook, one figure per spending unit with no sector, which includes Title V amounts. The budget lines carry no economic breakdown. Where the source has no sector (2025), the function follows the sector the spending unit spends under on the 2025 sector sheets; Func keeps the source's value and Func_sector is the sector used. Columns prefixed boost_ hold the harmonized BOOST classification.")
 def yem_publish_budget():
     # The budget lines: unit and sector (where the source has one) and the appropriation; they have no economic
     # chapter, so no econ, econ_sub or rigidity.
@@ -207,7 +209,7 @@ def yem_publish_budget():
     )
 
 @dlt.table(name='boost.yem_publish_budget_execution_by_admin2',
-           comment="Yemen's central government budget and spending side by side, one row per year and admin2 (the spending unit: ministry, authority, university, fund): the approved budget, the executed amount and their ratio, with the unit's functions (all of them, separated by semicolons, where it has several). Spending is Titles I-IV, excluding Title V (lending and loan repayments) and unclassified spending. The 2026 budget has the same coverage; 2026 spending covers January to October. The 2025 budget is one figure per unit that includes Title V and unclassified amounts, so its execution rates are understated for the units that have them. No budget before 2025.")
+           comment="Yemen's central government budget and spending side by side, one row per year and admin2 (the spending unit: ministry, authority, university, fund): the approved budget, the executed amount and their ratio, with the unit's functions (all of them, separated by semicolons, where it has several). Spending is Titles I-IV and unclassified spending, excluding Title V (lending and loan repayments). The 2026 budget has the same coverage; 2026 spending covers January to October. The 2025 budget is one figure per unit that includes Title V amounts, so its execution rates are understated for the units that have them. No budget before 2025.")
 def yem_publish_budget_execution_by_admin2():
     # Budget and spending reduced to admin2, with the gold table's column names: approved from the budget lines,
     # executed from the spending lines, execution_rate = executed / approved. func lists the functions of the unit's

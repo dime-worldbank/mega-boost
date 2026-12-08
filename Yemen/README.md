@@ -58,7 +58,7 @@ extract (`SECTOR_FUNC`, `FUNC_AR`, `CHAPTERS`, `ECON1_AR`, `DETAILS_SECTOR_FUNC`
 2. Run `YEM_extract_raw_microdata_excel_to_csv.py`. It processes every year it finds. Read its output:
    * the sheets of another year, if any (their spending is then taken from the budget-link sheet);
    * the units whose spending differs between the budget-link sheet and the sector sheets;
-   * the budget lines written, and what was left out (Title V, unclassified);
+   * the budget lines written, and what was left out (Title V);
    * the lines left without a sector, and why.
 3. Run the DLT pipeline, then the cross-country aggregate.
 4. If the CCI workbook was updated, upload it to `Documents/input/Countries/` and rerun the CCI extraction first.
@@ -70,26 +70,26 @@ beside it in the transform.
 
 * **Spending lines**: one per year x sector x spending unit x economic chapter, as in the workbook's `BOOST` tab. The
   Electricity sector counts under Economic Affairs. A unit appears under a sector only in the years it spends there.
-* **Dropped**, from spending:
-  * Title V, "Assets and liabilities" (lending, acquisition of financial assets, loan repayments): outside the
-    workbook's total and every function formula.
-  * The unclassified column (chapter 99): spending recorded with no economic chapter. It is all of the spending of
-    the judiciary (`هيئات السلطة القضائية`), the Central Organization for Control and Accounting, Parliament, the
-    Consultative Council, the anti-corruption authority and the elections committee, and part of the National Security
-    Agency's: 45.8bn in 2023, 54.5bn in 2024, 59.5bn in 2025, 56.3bn in 2026 (January-October).
+* **Dropped**, from spending: Title V, "Assets and liabilities" (lending, acquisition of financial assets, loan
+  repayments): outside the workbook's total and every function formula.
+* **Unclassified spending** (chapter 99, recorded with no economic chapter) is kept, as a chapter of its own: `Econ1`
+  "Unclassified", `econ` Other expenses, rigidity Low, `func` from its sector like any other line. The workbook's
+  `BOOST` tab does not have it. It is all of the spending of the judiciary (`هيئات السلطة القضائية`), the Central
+  Organization for Control and Accounting, Parliament, the Consultative Council, the anti-corruption authority and
+  the elections committee, and part of the National Security Agency's: 45.8bn in 2023, 54.5bn in 2024, 59.5bn in
+  2025, 56.3bn in 2026 (January-October).
 * **Added**: the budget, on lines of its own in the silver table (Approved set, Executed 0, no economic chapter).
   They are published in `boost.yem_publish_budget` and are not in the gold table: the gold table, the cross-country
   aggregate and the dashboard carry spending only.
 * **Budget and spending cover the same titles where the source allows it**:
-  * 2026: from the budget details, one line per unit x sector, Titles I to IV, central and local. Title V
-    (167.5bn, of which 141.9bn debt repayment in the Public debt sector) and unclassified (75.2bn, the same seven
-    units whose spending is unclassified) are left out, as they are from spending. The lines carry the sector, so
+  * 2026: from the budget details, one line per unit x sector, Titles I to IV and unclassified (75.2bn, the same
+    seven units whose spending is unclassified), central and local. Title V (167.5bn, of which 141.9bn debt
+    repayment in the Public debt sector) is left out, as it is from spending. The lines carry the sector, so
     `func` comes from the source.
-  * 2025: from the budget-link sheet, one figure per unit. It covers every title, and Title V and unclassified
-    amounts cannot be separated by unit: the 2025 appropriation includes about 249.1bn of Title V and 64.3bn
-    unclassified (the 2025 column of the 2026 budget details, sheet `موقف النفقات`). The 2025 budget therefore
-    exceeds the spending's coverage by about 313bn; budget execution rates for 2025 are understated, mostly in General
-    public services.
+  * 2025: from the budget-link sheet, one figure per unit. It covers every title, and Title V amounts cannot be
+    separated by unit: the 2025 appropriation includes about 249.1bn of Title V (the 2025 column of the 2026 budget
+    details, sheet `موقف النفقات`). The 2025 budget therefore exceeds the spending's coverage by about 249bn;
+    budget execution rates for 2025 are understated, mostly in General public services.
 * **Sector of lines with none** (the 2025 budget lines, the 2026 spending): the extract writes `Func_mapped`, the
   unit's sector where it has exactly one; `Func` stays as the source has it.
   * 2025: the sector sheet on which the unit spends in 2025 (interest and Title V aside; unclassified spending
@@ -109,7 +109,7 @@ beside it in the transform.
   the gold table; `func` lists the unit's functions (only the central appropriations have several) and `admin2_ar`
   its Arabic name. It is the only place budget and spending are compared: the budget is not in the gold table, so
   the cross-country budget charts do not show Yemen. Rates are understated in 2025 for the units whose budget
-  includes Title V or unclassified amounts, and in 2026 for every unit (spending to October only).
+  includes Title V amounts, and in 2026 for every unit (spending to October only).
 * **Catch-alls**: `func` General public services, `econ` Other expenses, as in the other countries; interest goes
   to General public services whatever the sector, and takes no sub-function.
 * **Sub-functions** (`func_sub`) follow the spending unit, as the workbook's formulas: Energy (Ministries of Electricity
