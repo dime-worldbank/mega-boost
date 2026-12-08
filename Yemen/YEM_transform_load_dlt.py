@@ -1,6 +1,6 @@
 # Databricks notebook source
 import dlt
-from pyspark.sql.functions import col, when, lit, coalesce
+from pyspark.sql.functions import col, when, lit, coalesce, collect_set, array_sort, array_join, sum as sum_
 from pyspark.sql.types import DoubleType, IntegerType
 
 TOP_DIR = "/Volumes/prd_mega/sboost4/vboost4"
@@ -204,4 +204,20 @@ def yem_publish_budget():
                 'Func_ar', 'Admin1_ar', 'Func_sector',
                 'boost_admin0', 'boost_admin1', 'boost_admin2', 'boost_geo1', 'boost_is_foreign',
                 'boost_func', 'boost_func_sub')
+    )
+
+@dlt.table(name='boost.yem_publish_budget_execution_by_admin2',
+           comment="Yemen's central government budget and spending side by side, one row per year and admin2 (the spending unit: ministry, authority, university, fund): the approved budget, the executed amount and their ratio, with the unit's functions (all of them, separated by semicolons, where it has several). Spending is Titles I-IV, excluding Title V (lending and loan repayments) and unclassified spending. The 2026 budget has the same coverage; 2026 spending covers January to October. The 2025 budget is one figure per unit that includes Title V and unclassified amounts, so its execution rates are understated for the units that have them. No budget before 2025.")
+def yem_publish_budget_execution_by_admin2():
+    # Budget and spending reduced to admin2, with the gold table's column names: approved from the budget lines,
+    # executed from the spending lines, execution_rate = executed / approved. func lists the functions of the unit's
+    # lines with an amount; admin2_ar is the unit's Arabic name (both names where two units share the English one).
+    return (dlt.read('yem_boost_silver')
+        .groupBy('year', 'admin0', 'admin1', 'admin2')
+        .agg(array_join(array_sort(collect_set(when(coalesce(col('Approved'), col('Executed')) != 0, col('func')))), '; ').alias('func'),
+             array_join(array_sort(collect_set('Admin1_ar')), '; ').alias('admin2_ar'),
+             sum_('Approved').alias('approved'),
+             sum_(when(col('Approved').isNull(), col('Executed'))).alias('executed'))
+        .withColumn('execution_rate', when(col('approved') > 0, col('executed') / col('approved')))
+        .select('year', 'admin0', 'admin1', 'admin2', 'admin2_ar', 'func', 'approved', 'executed', 'execution_rate')
     )

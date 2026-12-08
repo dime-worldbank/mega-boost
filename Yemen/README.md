@@ -20,7 +20,7 @@ this folder turn the raw files into the country's DLT tables and the cross-count
 | File | Role | Output |
 |---|---|---|
 | `YEM_extract_raw_microdata_excel_to_csv.py` | Turns the yearly workbooks (and the budget details) into one CSV per year | `raw_microdata_csv/Yemen/YYYY.csv` |
-| `YEM_transform_load_dlt.py` | DLT pipeline; lines with no sector in the source take their spending unit's sector. Read by the cross-country aggregate | `yem_boost_bronze`, `yem_boost_silver`, `yem_boost_gold`, `boost.yem_publish_expenditure`, `boost.yem_publish_budget` |
+| `YEM_transform_load_dlt.py` | DLT pipeline; lines with no sector in the source take their spending unit's sector. Read by the cross-country aggregate | `yem_boost_bronze`, `yem_boost_silver`, `yem_boost_gold`, `boost.yem_publish_expenditure`, `boost.yem_publish_budget`, `boost.yem_publish_budget_execution_by_admin2` |
 
 The label translations (sector, title and chapter, English to Arabic) and the sector-to-Func tables are kept in the
 extract (`SECTOR_FUNC`, `FUNC_AR`, `CHAPTERS`, `ECON1_AR`, `DETAILS_SECTOR_FUNC`). There is no auxiliary mapping file.
@@ -104,6 +104,12 @@ beside it in the transform.
   tables. Expenditure: one line per year x sector x unit x chapter, with `Executed` and the economic columns. Budget:
   one line per unit x sector (2026) or per unit (2025), with `Approved`, the sector and the unit; no economic
   columns. The gold table holds the spending lines only.
+* **Budget execution by admin2** (`boost.yem_publish_budget_execution_by_admin2`): one row per year x `admin2` (the
+  spending unit), with `approved`, `executed` and `execution_rate` (= executed / approved) side by side, named as in
+  the gold table; `func` lists the unit's functions (only the central appropriations have several) and `admin2_ar`
+  its Arabic name. It is the only place budget and spending are compared: the budget is not in the gold table, so
+  the cross-country budget charts do not show Yemen. Rates are understated in 2025 for the units whose budget
+  includes Title V or unclassified amounts, and in 2026 for every unit (spending to October only).
 * **Catch-alls**: `func` General public services, `econ` Other expenses, as in the other countries; interest goes
   to General public services whatever the sector, and takes no sub-function.
 * **Sub-functions** (`func_sub`) follow the spending unit, as the workbook's formulas: Energy (Ministries of Electricity
