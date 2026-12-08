@@ -1,6 +1,6 @@
 # Databricks notebook source
 import dlt
-from pyspark.sql.functions import col, when, lit
+from pyspark.sql.functions import col, when, lit, coalesce
 from pyspark.sql.types import DoubleType, IntegerType
 
 TOP_DIR = "/Volumes/prd_mega/sboost4/vboost4"
@@ -28,7 +28,7 @@ def boost_bronze():
     # details (2026), one per unit x sector with Func set, Titles I-IV only (Title V and unclassified left out, as
     # from the spending); otherwise (2025) one per unit with Func empty, every title included. A year whose sector
     # sheets are of another year (2026) has its spending from the budget sheet by unit and chapter, with Func empty.
-    # Lines with no Func carry Func_mapped, their unit's sector where it has exactly one. This version does not use it.
+    # Lines with no Func carry Func_mapped, their unit's sector where it has exactly one.
     return (spark.read
         .format("csv")
         .options(**CSV_READ_OPTIONS)
@@ -41,6 +41,10 @@ def boost_bronze():
 @dlt.table(name='yem_boost_silver')
 def boost_silver():
     return (dlt.read('yem_boost_bronze')
+        # the line's sector: the sheet's where it has one (Func), else its unit's (Func_mapped: for a budget line of a
+        # year with sector sheets, the sector the unit spends under that year; for a year without, the sector the
+        # budget details list the unit under)
+        .withColumn('func_sector', coalesce(col('Func'), col('Func_mapped')))
         # the raw unit and sector columns; Spark column names are case-insensitive, so admin1 and func below would
         # overwrite them
         .withColumnRenamed('Admin1', 'admin1_tmp')
@@ -59,15 +63,14 @@ def boost_silver():
         # EXP_ECON_TOT_EXP_FOR_EXE has no formula (every cell "..")
         ).withColumn('is_foreign', lit(None).cast('boolean')
         ).withColumn('func_sub',
-            # a line with no sector (a budget line, or spending of a year without sector sheets): its func is the
-            # catch-all (below), so it takes no sub-function
-            when(col('func_tmp').isNull(), lit(None).cast('string'))
+            # a line whose unit has no sector: its func is the catch-all (below), so it takes no sub-function
+            when(col('func_sector').isNull(), lit(None).cast('string'))
             # an interest line: its func is General public services (below), so it takes no sub-function of
             # another func
             .when(col('Econ1').startswith('Interest'), lit(None).cast('string'))
             # EXP_FUNC_AGR_EXE  Func,"economic*",Admin1,{"general*","Ministry of Agriculture and Irrigation *"}
             # (the unit's label carries a trailing space, which the criterion's wildcard absorbs)
-            .when(col('func_tmp').startswith('Economic') & (col('admin1_tmp').startswith('General') | col('admin1_tmp').startswith('Ministry of Agriculture and Irrigation ')), 'Agriculture')
+            .when(col('func_sector').startswith('Economic') & (col('admin1_tmp').startswith('General') | col('admin1_tmp').startswith('Ministry of Agriculture and Irrigation ')), 'Agriculture')
             # EXP_FUNC_TRA_EXE  Admin1,"Ministry of Transportation"
             .when(col('admin1_tmp') == 'Ministry of Transportation', 'Transport')
             # EXP_FUNC_ROA_EXE  Admin1,"Ministry of Public Works and Highways" (the only unit under Func "Population and
@@ -81,28 +84,27 @@ def boost_silver():
         ).withColumn('func',
             # EXP_FUNC_GEN_PUB_SER_EXE  Func,"general p*" + row 26 (EXP_ECON_INT_DEB_EXE  Econ1,"int*"); first, so that an
             # interest line goes nowhere else (the workbook would count it in its own function as well, Q1)
-            when(col('func_tmp').startswith('General P') | col('Econ1').startswith('Interest'), 'General public services')
+            when(col('func_sector').startswith('General P') | col('Econ1').startswith('Interest'), 'General public services')
             # EXP_FUNC_DEF_EXE  Func,"def*"
-            .when(col('func_tmp').startswith('Def'), 'Defence')
+            .when(col('func_sector').startswith('Def'), 'Defence')
             # EXP_FUNC_PUB_ORD_SAF_EXE  Func,"public s*"
-            .when(col('func_tmp').startswith('Public S'), 'Public order and safety')
+            .when(col('func_sector').startswith('Public S'), 'Public order and safety')
             # EXP_FUNC_ECO_REL_EXE  Func,"economic*"
-            .when(col('func_tmp').startswith('Economic'), 'Economic affairs')
+            .when(col('func_sector').startswith('Economic'), 'Economic affairs')
             # EXP_FUNC_ENV_PRO_EXE  Func,"envi*"
-            .when(col('func_tmp').startswith('Envi'), 'Environmental protection')
+            .when(col('func_sector').startswith('Envi'), 'Environmental protection')
             # EXP_FUNC_HOU_EXE  Func,"Population and Community Development"
-            .when(col('func_tmp') == 'Population and Community Development', 'Housing and community amenities')
+            .when(col('func_sector') == 'Population and Community Development', 'Housing and community amenities')
             # EXP_FUNC_HEA_EXE  Func,"health*"
-            .when(col('func_tmp').startswith('Health'), 'Health')
+            .when(col('func_sector').startswith('Health'), 'Health')
             # EXP_FUNC_REV_CUS_EXC_EXE  Func,"culture*"
-            .when(col('func_tmp').startswith('Culture'), 'Recreation, culture and religion')
+            .when(col('func_sector').startswith('Culture'), 'Recreation, culture and religion')
             # EXP_FUNC_EDU_EXE  Func,"ed*"
-            .when(col('func_tmp').startswith('Ed'), 'Education')
+            .when(col('func_sector').startswith('Ed'), 'Education')
             # EXP_FUNC_SOC_PRO_EXE  Func,"social p*"
-            .when(col('func_tmp').startswith('Social P'), 'Social protection')
+            .when(col('func_sector').startswith('Social P'), 'Social protection')
             # the workbook has no residual function; the remaining lines (a "Debt" line that is not interest, a line
-            # with no sector: a budget line, or spending of a year without sector sheets) go to General public
-            # services, the catch-all of the other countries
+            # whose unit has no sector) go to General public services, the catch-all of the other countries
             .otherwise('General public services')
         ).withColumn('econ_sub',
             # EXP_ECON_PEN_CON_EXE  econ2,"social c*"
@@ -148,9 +150,9 @@ def boost_gold():
     # The BOOST tab carries executed amounts only and the Approved sheet has no formula (every cell ".."), so
     # revised is null (D5). Approved is on lines of its own, executed 0, econ Other expenses (the budget has no
     # chapter): 2026 from the budget details, per unit x sector, Titles I-IV, func from the sector; 2025 from the
-    # budget sheet, per unit, every title (Title V and unclassified cannot be separated), no sector, so func General
-    # public services. The 2026 spending (January-October) has no sector: func General public services, func_sub
-    # null, econ from the chapter. No function is inferred; YEM_transform_load_dlt_inferred.py does that.
+    # budget sheet, per unit, every title (Title V and unclassified cannot be separated), func from the unit's 2025
+    # sector (Func_mapped). The 2026 spending (January-October), which has no sector, takes the unit's sector in the
+    # budget details (Func_mapped); a unit without one gets General public services.
     return (dlt.read('yem_boost_silver')
         .withColumn('country_name', lit(COUNTRY))
         .select('country_name',
@@ -183,25 +185,25 @@ def publish_lines(lines):
         .withColumnRenamed('year', 'Year'))
 
 @dlt.table(name='boost.yem_publish_expenditure',
-           comment="Yemen's central government spending from the Ministry of Finance's yearly expenditure workbooks, from 2023 on: executed amounts by spending unit, sector and economic chapter, with the sector, unit, title and chapter labels in English and Arabic. Title V (lending and loan repayments) and unclassified spending are excluded. 2026 covers January to October and comes from the budget sheet, by spending unit and economic chapter with no sector. No sector is inferred where the source has none (2026): those lines are under the catch-all function. Columns prefixed boost_ hold the harmonized BOOST classification.")
+           comment="Yemen's central government spending from the Ministry of Finance's yearly expenditure workbooks, from 2023 on: executed amounts by spending unit, sector and economic chapter, with the sector, unit, title and chapter labels in English and Arabic. Title V (lending and loan repayments) and unclassified spending are excluded. 2026 covers January to October and comes from the budget sheet, by spending unit and economic chapter with no sector. Where the source has no sector (2026), the function follows the sector the 2026 budget details list the spending unit under; Func keeps the source's value and Func_sector is the sector used. Columns prefixed boost_ hold the harmonized BOOST classification.")
 def yem_publish_expenditure():
     # The spending lines: the BOOST tab's columns in its order, then the columns it does not have, then the
     # harmonized columns prefixed boost_.
     return (publish_lines(dlt.read('yem_boost_silver').filter(col('Approved').isNull()))
         .select('Year', 'Func', 'Admin1', 'Econ1', 'econ2', 'Executed',
-                'Func_ar', 'Admin1_ar', 'Econ1_ar', 'econ2_ar',
+                'Func_ar', 'Admin1_ar', 'Econ1_ar', 'econ2_ar', 'Func_sector',
                 'boost_admin0', 'boost_admin1', 'boost_admin2', 'boost_geo1', 'boost_is_foreign',
                 'boost_func', 'boost_func_sub', 'boost_econ', 'boost_econ_sub', 'boost_rigidity')
     )
 
 @dlt.table(name='boost.yem_publish_budget',
-           comment="Yemen's central government budget (approved) from the Ministry of Finance: 2026 from the budget details, by spending unit and sector, Titles I-IV (central and local) only, matching the spending's coverage; 2025 from the budget sheet of the expenditure workbook, one figure per spending unit with no sector, which includes Title V and unclassified amounts. The budget lines carry no economic breakdown. No sector is inferred where the source has none (2025): those lines are under the catch-all function. Columns prefixed boost_ hold the harmonized BOOST classification.")
+           comment="Yemen's central government budget (approved) from the Ministry of Finance: 2026 from the budget details, by spending unit and sector, Titles I-IV (central and local) only, matching the spending's coverage; 2025 from the budget sheet of the expenditure workbook, one figure per spending unit with no sector, which includes Title V and unclassified amounts. The budget lines carry no economic breakdown. Where the source has no sector (2025), the function follows the sector the spending unit spends under on the 2025 sector sheets; Func keeps the source's value and Func_sector is the sector used. Columns prefixed boost_ hold the harmonized BOOST classification.")
 def yem_publish_budget():
     # The budget lines: unit and sector (where the source has one) and the appropriation; they have no economic
     # chapter, so no econ, econ_sub or rigidity.
     return (publish_lines(dlt.read('yem_boost_silver').filter(col('Approved').isNotNull()))
         .select('Year', 'Func', 'Admin1', 'Approved',
-                'Func_ar', 'Admin1_ar',
+                'Func_ar', 'Admin1_ar', 'Func_sector',
                 'boost_admin0', 'boost_admin1', 'boost_admin2', 'boost_geo1', 'boost_is_foreign',
                 'boost_func', 'boost_func_sub')
     )

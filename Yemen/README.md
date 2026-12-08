@@ -13,15 +13,14 @@ this folder turn the raw files into the country's DLT tables and the cross-count
 | Currency and unit | Yemeni rial, units |
 | Raw files on the volume | `Data from authorities/Yemen/` |
 | Reference workbook (CCI) | `Yemen BOOST.xlsx` (sheets `Approved`, `Executed`, `BOOST`); to confirm where it is published |
-| Publish | `prd_mega.boost.yem_publish_expenditure` and `prd_mega.boost.yem_publish_budget` (and the `yem_inferred_publish_*` pair); link to confirm |
+| Publish | `prd_mega.boost.yem_publish_expenditure` and `prd_mega.boost.yem_publish_budget`; link to confirm |
 
 ## Script and mapping files
 
 | File | Role | Output |
 |---|---|---|
 | `YEM_extract_raw_microdata_excel_to_csv.py` | Turns the yearly workbooks (and the budget details) into one CSV per year | `raw_microdata_csv/Yemen/YYYY.csv` |
-| `YEM_transform_load_dlt.py` | DLT pipeline; no sector is inferred where the source has none. Read by the cross-country aggregate | `yem_boost_bronze`, `yem_boost_silver`, `yem_boost_gold`, `boost.yem_publish_expenditure`, `boost.yem_publish_budget` |
-| `YEM_transform_load_dlt_inferred.py` | DLT pipeline; lines with no sector take their spending unit's sector | `yem_inferred_boost_bronze`, `yem_inferred_boost_silver`, `yem_inferred_boost_gold`, `boost.yem_inferred_publish_expenditure`, `boost.yem_inferred_publish_budget` |
+| `YEM_transform_load_dlt.py` | DLT pipeline; lines with no sector in the source take their spending unit's sector. Read by the cross-country aggregate | `yem_boost_bronze`, `yem_boost_silver`, `yem_boost_gold`, `boost.yem_publish_expenditure`, `boost.yem_publish_budget` |
 
 The label translations (sector, title and chapter, English to Arabic) and the sector-to-Func tables are kept in the
 extract (`SECTOR_FUNC`, `FUNC_AR`, `CHAPTERS`, `ECON1_AR`, `DETAILS_SECTOR_FUNC`). There is no auxiliary mapping file.
@@ -61,7 +60,7 @@ extract (`SECTOR_FUNC`, `FUNC_AR`, `CHAPTERS`, `ECON1_AR`, `DETAILS_SECTOR_FUNC`
    * the units whose spending differs between the budget-link sheet and the sector sheets;
    * the budget lines written, and what was left out (Title V, unclassified);
    * the lines left without a sector, and why.
-3. Run the two DLT pipelines, then the cross-country aggregate.
+3. Run the DLT pipeline, then the cross-country aggregate.
 4. If the CCI workbook was updated, upload it to `Documents/input/Countries/` and rerun the CCI extraction first.
 
 ## Data Transformation
@@ -84,7 +83,7 @@ beside it in the transform.
   * 2026: from the budget details, one line per unit x sector, Titles I to IV, central and local. Title V
     (167.5bn, of which 141.9bn debt repayment in the Public debt sector) and unclassified (75.2bn, the same seven
     units whose spending is unclassified) are left out, as they are from spending. The lines carry the sector, so
-    `func` comes from the source in both versions.
+    `func` comes from the source.
   * 2025: from the budget-link sheet, one figure per unit. It covers every title, and Title V and unclassified
     amounts cannot be separated by unit: the 2025 appropriation includes about 249.1bn of Title V and 64.3bn
     unclassified (the 2025 column of the 2026 budget details, sheet `موقف النفقات`). The 2025 budget therefore
@@ -98,9 +97,9 @@ beside it in the transform.
   * Left without: units with no 2025 spending (17.0bn of 2025 budget: the five education institutes, Political
     Security, and universities and small bodies with no spending); in 2026 the central appropriations (one unit in
     the spending, eight sectors in the budget: 446.0bn of spending) and the Local Council (7.0bn).
-  * `YEM_transform_load_dlt.py` does not use `Func_mapped`: those lines get the catch-all func.
-    `YEM_transform_load_dlt_inferred.py` uses it; its publish table shows the sector used as `Func_sector`.
-* **Publish tables**: spending and budget come at different granularity, so each version publishes them as two
+  * The transform uses `Func_mapped` where `Func` is empty; lines with neither get the catch-all func. The publish
+    tables keep `Func` as the source has it and show the sector used as `Func_sector`.
+* **Publish tables**: spending and budget come at different granularity, so they are published as two
   tables. Expenditure: one line per year x sector x unit x chapter, with `Executed` and the economic columns. Budget:
   one line per unit x sector (2026) or per unit (2025), with `Approved`, the sector and the unit; no economic
   columns. The gold table keeps both in one, as the cross-country aggregate requires.
@@ -117,7 +116,7 @@ beside it in the transform.
 * **Breaks in the series**:
   * The 2026 budget details place four units in another sector than their 2023-2025 spending: Public Works and
     Highways and Tourism under Economic affairs, Water and Environment and the General Authority for Water Resources
-    under Housing. In the inferred version their 2026 lines follow the budget details, so Roads sits under Housing to
+    under Housing. Their 2026 lines follow the budget details, so Roads sits under Housing to
     2025 and under Economic affairs in 2026.
   * 2026 covers January to October only.
 
