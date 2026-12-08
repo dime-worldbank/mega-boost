@@ -147,17 +147,15 @@ def boost_silver():
 @dlt.expect_or_drop("executed_or_approved_not_null", "executed IS NOT NULL OR approved IS NOT NULL")
 @dlt.table(name='yem_boost_gold')
 def boost_gold():
-    # The BOOST tab carries executed amounts only and the Approved sheet has no formula (every cell ".."), so
-    # revised is null (D5). Approved is on lines of its own, executed 0, econ Other expenses (the budget has no
-    # chapter): 2026 from the budget details, per unit x sector, Titles I-IV, func from the sector; 2025 from the
-    # budget sheet, per unit, every title (Title V and unclassified cannot be separated), func from the unit's 2025
-    # sector (Func_mapped). The 2026 spending (January-October), which has no sector, takes the unit's sector in the
-    # budget details (Func_mapped); a unit without one gets General public services.
+    # Spending lines only: approved and revised are null. The budget has no economic chapter, so its lines stay in
+    # silver and boost.yem_publish_budget. The 2026 spending (January-October), which has no sector, takes the unit's
+    # sector in the budget details (Func_mapped); a unit without one gets General public services.
     return (dlt.read('yem_boost_silver')
+        .filter(col('Approved').isNull())
         .withColumn('country_name', lit(COUNTRY))
         .select('country_name',
                 'year',
-                col('Approved').cast(DoubleType()).alias('approved'),
+                lit(None).cast(DoubleType()).alias('approved'),
                 lit(None).cast(DoubleType()).alias('revised'),
                 col('Executed').cast(DoubleType()).alias('executed'),
                 'admin0',

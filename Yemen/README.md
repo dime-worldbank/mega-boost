@@ -9,7 +9,7 @@ this folder turn the raw files into the country's DLT tables and the cross-count
 | Country code | YEM |
 | Years | 2023-2026 (2026: January to October) |
 | Government levels | Central (every line is `Central` / `Central Scope`; the spending unit is `admin2`) |
-| Amounts | Executed 2023-2026; approved (budget) 2025-2026; no revised budget |
+| Amounts | Executed 2023-2026; approved (budget) 2025-2026, in the budget publish table only (not in gold); no revised budget |
 | Currency and unit | Yemeni rial, units |
 | Raw files on the volume | `Data from authorities/Yemen/` |
 | Reference workbook (CCI) | `Yemen BOOST.xlsx` (sheets `Approved`, `Executed`, `BOOST`); to confirm where it is published |
@@ -77,8 +77,9 @@ beside it in the transform.
     the judiciary (`هيئات السلطة القضائية`), the Central Organization for Control and Accounting, Parliament, the
     Consultative Council, the anti-corruption authority and the elections committee, and part of the National Security
     Agency's: 45.8bn in 2023, 54.5bn in 2024, 59.5bn in 2025, 56.3bn in 2026 (January-October).
-* **Added**: the budget, on lines of its own (Approved set, Executed 0, no economic chapter, so `econ` Other
-  expenses and no rigidity).
+* **Added**: the budget, on lines of its own in the silver table (Approved set, Executed 0, no economic chapter).
+  They are published in `boost.yem_publish_budget` and are not in the gold table: the gold table, the cross-country
+  aggregate and the dashboard carry spending only.
 * **Budget and spending cover the same titles where the source allows it**:
   * 2026: from the budget details, one line per unit x sector, Titles I to IV, central and local. Title V
     (167.5bn, of which 141.9bn debt repayment in the Public debt sector) and unclassified (75.2bn, the same seven
@@ -102,7 +103,7 @@ beside it in the transform.
 * **Publish tables**: spending and budget come at different granularity, so they are published as two
   tables. Expenditure: one line per year x sector x unit x chapter, with `Executed` and the economic columns. Budget:
   one line per unit x sector (2026) or per unit (2025), with `Approved`, the sector and the unit; no economic
-  columns. The gold table keeps both in one, as the cross-country aggregate requires.
+  columns. The gold table holds the spending lines only.
 * **Catch-alls**: `func` General public services, `econ` Other expenses, as in the other countries; interest goes
   to General public services whatever the sector, and takes no sub-function.
 * **Sub-functions** (`func_sub`) follow the spending unit, as the workbook's formulas: Energy (Ministries of Electricity
