@@ -6,43 +6,45 @@
 # MAGIC %md
 # MAGIC # Yemen BOOST expenditures: yearly Ministry of Finance files to the BOOST microdata
 # MAGIC The authorities deliver one workbook per year, `YYYY.xlsx`, with a summary sheet and twelve sector sheets. Every
-# MAGIC sector sheet is a matrix of spending units (rows) by economic chapters (columns). This notebook unpivots those
-# MAGIC matrices into the layout of the `BOOST` tab of the delivered workbook (`Year, Func, Admin1, Econ1, econ2, Executed`)
-# MAGIC plus each label in Arabic (`Func_ar`, `Admin1_ar`, `Econ1_ar`, `econ2_ar`) and writes one `YYYY.csv` per year to
-# MAGIC `raw_microdata_csv/Yemen`. Every year whose file sits in
-# MAGIC `Data from authorities/Yemen/` is processed; a new year needs no change here unless the layout changes.
+# MAGIC sector sheet is a matrix of spending units (rows) by economic chapters (columns). From the 2025 file on, a first
+# MAGIC sheet links the budget with execution: every unit once, with the year's appropriation (one figure per unit, no
+# MAGIC sector and no chapter) and its executed amounts by chapter over all sectors. This notebook writes one `YYYY.csv`
+# MAGIC per year to `raw_microdata_csv/Yemen` in the layout of the `BOOST` tab of the delivered workbook (`Year, Func,
+# MAGIC Admin1, Econ1, econ2, Executed`) plus `Approved`, `Func_mapped` and each label in Arabic (`Func_ar`, `Admin1_ar`,
+# MAGIC `Econ1_ar`, `econ2_ar`). Every year whose file sits in `Data from authorities/Yemen/` is processed; a new year
+# MAGIC needs no change here unless the layout changes.
 # MAGIC
-# MAGIC As in the `BOOST` tab: the Electricity sector is counted under *Economic Affairs*; a unit appears under a sector only
-# MAGIC in the years it has spending there, and then with all its chapters, zeros included (the tab also lists seven units
-# MAGIC with no spending at all; those zero rows are not reproduced). The *Unclassified Expenditures* column (chapter 99,
-# MAGIC spending recorded without an economic chapter) is carried over as a chapter of its own, `Econ1` "Unclassified";
-# MAGIC the `BOOST` tab does not have it.
+# MAGIC **Spending.**
+# MAGIC * A year with no budget sheet (2023, 2024): the sector sheets, unpivoted as in the `BOOST` tab, one row per
+# MAGIC   (sector, unit, chapter). The Electricity sector is counted under *Economic Affairs*; a unit appears under a sector
+# MAGIC   only if it has spending there in the year, and then with all its chapters, zeros included.
+# MAGIC * A year with the budget sheet (2025 on): the budget sheet, one row per (unit, chapter) with `Func` and `Func_ar`
+# MAGIC   empty, as the budget sheet has no sector. A unit is written if it has spending in the year or a budget line
+# MAGIC   (where the budget lines are the budget sheet's, that is every unit of the sheet), with all its chapters, zeros
+# MAGIC   included. The sector sheets are read for the unit names only; where they are of the year, the
+# MAGIC   notebook prints the units whose executed amounts differ between the two.
+# MAGIC * The *Unclassified Expenditures* column (chapter 99, spending recorded without an economic chapter) is carried
+# MAGIC   over as a chapter of its own, `Econ1` "Unclassified"; the `BOOST` tab does not have it.
+# MAGIC
+# MAGIC **Budget.** Lines of their own, `Approved` set, `Econ1` and `econ2` and their Arabic labels empty, `Executed` 0.
+# MAGIC Where the year has budget details (`YYYY_budget_details.xlsx`, sheet `قطاعات مع الجهات`), there is one line per
+# MAGIC budget details line (unit x sector) with `Func` set, its Titles I-IV and unclassified amounts, central and local:
+# MAGIC Title V (lending, loan repayments) is left out. Otherwise there is one line per unit with the budget sheet's
+# MAGIC appropriation, which covers every title, and `Func` empty: every unit of the sheet gets a line, a zero
+# MAGIC appropriation included.
+# MAGIC
+# MAGIC **Sector of the lines with none** (`Func_mapped`; `Func` stays as the source has it): the sector the budget
+# MAGIC details list the line's unit under, matched on its Arabic name, where the unit sits under exactly one. A year
+# MAGIC with no budget details of its own (2025) takes those of the nearest year that has them (2026). A unit the
+# MAGIC budget details do not place under one sector takes the sector `UNIT_FUNC` gives it. An interest line with an
+# MAGIC amount takes *Debt*, the sector sheet interest is recorded on.
+# MAGIC
+# MAGIC The notebook prints the units left without a sector and why.
 # MAGIC
 # MAGIC The Arabic labels translate the English ones one to one, from the tables below (`FUNC_AR`, `ECON1_AR`, `CHAPTERS`)
-# MAGIC and, for units, from the sheets: `Admin1_ar` is the unit's name on the Public Services sheet of the year, whichever
-# MAGIC sheet the row comes from (a few units are spelled differently on other sheets). The two entities that share the
-# MAGIC English name "Yemen Studies and Research Center" keep their two Arabic names.
-# MAGIC
-# MAGIC From the 2025 file on, a first sheet links the budget with execution: every unit once, with the year's
-# MAGIC appropriation (one figure per unit, no sector and no chapter) and its executed amounts by chapter over all sectors.
-# MAGIC The budget is written as lines of its own, `Approved` set, `Econ1` and `econ2` and their Arabic labels empty,
-# MAGIC `Executed` 0. Where the year has budget details (`YYYY_budget_details.xlsx`, sheet `قطاعات مع الجهات`), there is
-# MAGIC one line per budget details line (unit x sector) with `Func` set, its Titles I-IV and unclassified amounts,
-# MAGIC central and local: Title V (lending, loan repayments) is left out. Otherwise there is one
-# MAGIC line per unit with the budget sheet's appropriation, which covers every title, and `Func` empty; a unit with no
-# MAGIC appropriation gets no line. The notebook also prints the units whose executed amounts differ between the budget
-# MAGIC sheet and the sector sheets.
-# MAGIC
-# MAGIC A file whose sector sheets are not all of its year (the January-October 2026 file carries eleven sector sheets of
-# MAGIC 2025) is not read by sector: its spending is taken from the budget sheet, one row per (unit, chapter) with `Func`
-# MAGIC and `Func_ar` empty, as the budget sheet has no sector. The notebook prints the sheets of another year.
-# MAGIC
-# MAGIC Lines with no sector (the budget lines, and the spending of a year without sector sheets) carry `Func_mapped`, the
-# MAGIC sector of their unit, where the unit has exactly one: in a year with sector sheets, the sector under which the unit
-# MAGIC spends that year (lines other than interest, which goes to General public services whatever the sector, and Title
-# MAGIC V; unclassified spending included); in a year without, the sector the budget details list the unit under,
-# MAGIC matched on its Arabic name. `Func` stays as the source has it. The
-# MAGIC notebook prints the units left without a sector and why.
+# MAGIC and, for units, from the sheets: `Admin1_ar` is the unit's name on the Public Services sheet of the year (a few
+# MAGIC units are spelled differently on other sheets). The two entities that share the English name "Yemen Studies and
+# MAGIC Research Center" keep their two Arabic names.
 
 # COMMAND ----------
 
@@ -177,6 +179,29 @@ DETAILS_SECTOR_FUNC = {
     'قطاع الدين العام': 'Debt',
 }
 
+# Spending unit (Arabic name, as on the Public Services sheet) -> Func, for the units the budget details do not place
+# under one sector: the central appropriations (eight sectors) and the units with no line there.
+UNIT_FUNC = {
+    'المجلس الإقتصادي الأعلى': 'General Public Services',  # Supreme Economic Counil
+    'الجهاز الفني للخصخصة': 'General Public Services',  # Technical Instrument for Privatization
+    'المجمع العلمي اللغوي اليمني': 'General Public Services',  # Yemeni Linguistic science Science Society
+    'ص/ رعاية اسر شهداء وجرحى ثورة فبراير والحراك السلمي م/ الجنوبية)': 'Social Protection',  # Fund for the Care of the Families of the Martyrs and the Wounded of the February Revolution and Paeaceful Movement
+    'ص/ جبر الضرر (حقوق الانسان وشهداء حرب 94 / حرب صعدة)': 'Social Protection',  # Jabr Al- Dar (Haman Rights and the Martyrs of the 1994 War/Saada War)
+    'وزارة شئون مجلس النواب والشورى': 'General Public Services',  # Ministry of the House of Representatives and Shura Council Affairs
+    'الاعتمادات المركزية': 'General Public Services',  # Cental Provisions
+    'الجهاز المركزي للأمن السياسي': 'Public Safety',  # Central Organization for Political Security
+    'المتحف الوطني للعلوم': 'Culture and arts',  # National Museum of Science
+    'كلية المجتمع يريم': 'Education',  # Yarim Community College
+    'كلية المجتمع الخبت': 'Education',  # Elkhabt Commuity College
+    'كلية المجتمع اللحية': 'Education',  # Alluhaya Community College
+    'كلية المجتمع صعدة': 'Education',  # Saada Community College
+    'الهيئة الوطنية للأستشعار عن بعد ونظم المعلومات الجغرافية': 'Economic Affairs',  # National Authority for Remote Sensing and Geographic Information Systems
+    'مكتب المفوض العام': 'General Public Services',  # Office of the High Commissioner / Office of the General Commissioner
+    'المجلس المحلي': 'General Public Services',  # Local Council
+}
+INTEREST = 32
+INTEREST_FUNC = SECTOR_FUNC['Public debt']
+
 # The BOOST tab's columns in its order, then the columns it does not have
 OUT_COLS = ['Year', 'Func', 'Admin1', 'Econ1', 'econ2', 'Executed', 'Approved', 'Func_mapped', 'Func_ar', 'Admin1_ar', 'Econ1_ar', 'econ2_ar']
 
@@ -295,24 +320,43 @@ for YEAR in YEARS:
     budget, budget_chapters = read_budget(wb[BUDGET_SHEET], YEAR, units) if BUDGET_SHEET in wb.sheetnames else (None, None)
     wb.close()
 
-    if not other_year:
-        # The BOOST tab layout: one row per (Func, unit, chapter); the Electricity sector adds to the Economic Affairs
-        # rows of the same unit; a unit stays under a Func only if it has some spending there in the year. A unit is
-        # its English and Arabic name: the two entities named "Yemen Studies and Research Center" keep separate rows.
+    # The budget details of the year, if delivered: units matched to the budget sheet's on their Arabic names.
+    details_path = BASE / BUDGET_DETAILS_FILE.format(year=YEAR)
+    details, details_sectors = read_budget_details(details_path) if details_path.exists() else (None, None)
+    if details is not None:
+        unit_by_key = {arabic_key(ar): (en, ar) for _, en, ar in units}
+        unmatched = details[~details['name'].map(arabic_key).isin(unit_by_key)]['name'].unique()
+        assert not len(unmatched), f"{YEAR}: budget details units not in the budget sheet: {list(unmatched)}"
+    # The units with a budget line in the year (Arabic keys): they keep their spending rows even when all zero.
+    if details is not None:
+        budgeted_units = set(details.loc[details['Approved'] != 0, 'name'].map(arabic_key))
+    elif budget is not None:
+        budgeted_units = set(budget['Admin1_ar'].map(arabic_key))
+    else:
+        budgeted_units = set()
+
+    # The sector sheets of the year, one line per (sector sheet, unit, chapter) with its Func: the spending of a year
+    # with no budget sheet, and the check of the budget sheet's executed amounts
+    sector_lines = None if other_year else long.assign(Func=long['sector'].map(SECTOR_FUNC))
+    if other_year:
+        print(f"{YEAR}: sector sheets of another year, not read: {other_year}")
+    if budget is None:
+        # No budget sheet: the BOOST tab layout, one row per (Func, unit, chapter); the Electricity sector adds to the
+        # Economic Affairs rows of the same unit; a unit stays under a Func only if it has some spending there in the
+        # year. A unit is its English and Arabic name: the two entities named "Yemen Studies and Research Center" keep
+        # separate rows.
+        assert not other_year, f"{YEAR}: sector sheets of another year {other_year} and no budget sheet"
         parsed[YEAR] = long
-        sector_lines = long.assign(Func=long['sector'].map(SECTOR_FUNC))
-        df = (long.assign(Func=long['sector'].map(SECTOR_FUNC))
-                  .groupby(['Func', 'Admin1', 'Admin1_ar', 'code'], sort=False)['Executed'].sum(min_count=1)
-                  .reset_index())
+        df = (sector_lines.groupby(['Func', 'Admin1', 'Admin1_ar', 'code'], sort=False)['Executed'].sum(min_count=1)
+                          .reset_index())
         has_spending = df.groupby(['Func', 'Admin1', 'Admin1_ar'])['Executed'].transform(lambda s: s.fillna(0).ne(0).any())
     else:
-        # Sector sheets of another year: the spending is the budget sheet's, one row per (unit, chapter) with no
-        # sector; a unit is written only if it has some spending in the year.
-        assert budget is not None, f"{YEAR}: sector sheets of another year {other_year} and no budget sheet"
-        print(f"{YEAR}: sector sheets of another year, not read: {other_year}; spending taken from the budget sheet, with no sector")
+        # The budget sheet: one row per (unit, chapter) with no sector; a unit is written if it has some spending in
+        # the year or a budget line.
         parsed[YEAR] = long = budget_chapters
         df = long.assign(Func=None)[['Func', 'Admin1', 'Admin1_ar', 'code', 'Executed']].reset_index(drop=True)
-        has_spending = df.groupby(['Admin1', 'Admin1_ar'])['Executed'].transform(lambda s: s.fillna(0).ne(0).any())
+        has_spending = (df.groupby(['Admin1', 'Admin1_ar'])['Executed'].transform(lambda s: s.fillna(0).ne(0).any())
+                        | df['Admin1_ar'].map(arabic_key).isin(budgeted_units))
     blanks = int(parsed[YEAR]['Executed'].isna().sum())
     df = df[has_spending].reset_index(drop=True)
     df['Year'] = YEAR
@@ -323,26 +367,26 @@ for YEAR in YEARS:
     df['econ2_ar'] = df['code'].map(lambda c: CHAPTERS[c][2])
     df['Approved'] = float('nan')
 
-    # The budget details of the year, if delivered: units matched to the budget sheet's on their Arabic names.
-    details_path = BASE / BUDGET_DETAILS_FILE.format(year=YEAR)
-    details, details_sectors = read_budget_details(details_path) if details_path.exists() else (None, None)
-    if details is not None:
-        unit_by_key = {arabic_key(ar): (en, ar) for _, en, ar in units}
-        unmatched = details[~details['name'].map(arabic_key).isin(unit_by_key)]['name'].unique()
-        assert not len(unmatched), f"{YEAR}: budget details units not in the budget sheet: {list(unmatched)}"
-
-    # The sector of each unit, for the lines with no sector: unit Arabic key -> the one Func it has, else None.
-    if not other_year:
-        spent = sector_lines[sector_lines['Executed'].fillna(0).ne(0) & (sector_lines['code'] != 32) & (sector_lines['code'] % 10 != 5)]
-        unit_funcs = spent.groupby(spent['Admin1_ar'].map(arabic_key))['Func'].agg(lambda s: sorted(set(s)))
-        map_source = 'its spending on the sector sheets'
-    else:
-        assert details is not None, f"{YEAR}: no sector sheets of the year and no budget details file {details_path.name}"
-        unit_funcs = details.groupby(details['name'].map(arabic_key))['Func'].agg(lambda s: sorted(set(s)))
-        map_source = 'the budget details'
+    # The sector of each unit, for the lines with no sector: unit Arabic key -> the Funcs the budget details list it
+    # under; the year's own budget details, else those of the nearest year that has them (the later of two as near).
+    # A unit with no single sector there takes UNIT_FUNC's; an interest line with an amount takes INTEREST_FUNC.
+    unit_funcs, map_source = {}, None
+    if budget is not None:
+        details_years = sorted((int(f.name[:4]) for f in BASE.glob(BUDGET_DETAILS_FILE.format(year='2???'))), key=lambda y: (abs(y - YEAR), -y))
+        assert details_years, f"{YEAR}: no budget details file ({BUDGET_DETAILS_FILE.format(year='YYYY')}) to take the units' sectors from"
+        map_details = details if details is not None else read_budget_details(BASE / BUDGET_DETAILS_FILE.format(year=details_years[0]))[0]
+        unit_funcs = map_details.groupby(map_details['name'].map(arabic_key))['Func'].agg(lambda s: sorted(set(s)))
+        map_source = f'the {details_years[0]} budget details'
+    unit_table = {arabic_key(ar): func for ar, func in UNIT_FUNC.items()} if budget is not None else {}
+    def one_func(key):
+        funcs = unit_funcs.get(key)
+        return funcs[0] if isinstance(funcs, list) and len(funcs) == 1 else unit_table.get(key)
     def func_mapped(frame):
-        return frame['Admin1_ar'].map(lambda a: (lambda f: f[0] if isinstance(f, list) and len(f) == 1 else None)(unit_funcs.get(arabic_key(a))))
-    df['Func_mapped'] = func_mapped(df) if other_year else None
+        mapped = frame['Admin1_ar'].map(lambda a: one_func(arabic_key(a)))
+        if 'code' in frame:
+            mapped = mapped.mask((frame['code'] == INTEREST) & frame['Executed'].fillna(0).ne(0) & mapped.notna(), INTEREST_FUNC)
+        return mapped
+    df['Func_mapped'] = func_mapped(df).where(df['Func'].isna(), None)
     written[YEAR] = df[OUT_COLS]
 
     if details is not None:
@@ -360,36 +404,39 @@ for YEAR in YEARS:
               f"budget details total {details_sectors['total'].sum():,.2f}"
               + (f", budget sheet appropriation {budget['Approved'].sum():,.2f} (all titles, not used)" if budget is not None else ''))
     elif budget is not None:
-        # The appropriation is one figure per unit, with no sector and no chapter: one line per unit with Func, Econ1
-        # and econ2 empty and Executed 0; it covers every title, Title V and unclassified spending included. Units are
+        # The appropriation is one figure per unit, with no sector and no chapter: one line per unit of the sheet (a
+        # zero appropriation included) with Func, Econ1 and econ2 empty and Executed 0; it covers every title, Title V
+        # and unclassified spending included. Units are
         # English names, as the pipeline sees them (two distinct Arabic entities share the name "Yemen Studies and
         # Research Center").
-        budgeted = budget[budget['Approved'] != 0]
+        budgeted = budget
         approved = pd.DataFrame({'Year': YEAR, 'Func': None, 'Func_ar': None, 'Admin1': budgeted['Admin1'],
                                  'Admin1_ar': budgeted['Admin1_ar'], 'Econ1': None, 'Econ1_ar': None, 'econ2': None,
                                  'econ2_ar': None, 'Executed': 0.0, 'Approved': budgeted['Approved']})
         approved['Func_mapped'] = func_mapped(approved)
         written[YEAR] = pd.concat([written[YEAR], approved[OUT_COLS]], ignore_index=True)
-        no_spending = budgeted[~budgeted['Admin1'].isin(df['Admin1'])]
-        print(f"{YEAR}: budget sheet: {len(budgeted)} budget lines ({budgeted['Admin1'].nunique()} units), approved {budgeted['Approved'].sum():,.2f}; "
+        spenders = set(df.loc[df['Executed'].fillna(0) != 0, 'Admin1_ar'])
+        no_spending = budgeted[~budgeted['Admin1_ar'].isin(spenders)]
+        print(f"{YEAR}: budget sheet: {len(budgeted)} budget lines ({budgeted['Admin1'].nunique()} units), approved {budgeted['Approved'].sum():,.2f}, {int((budgeted['Approved'] == 0).sum())} lines with a zero appropriation; "
               f"of which {len(no_spending)} lines of units with no spending in the year, approved {no_spending['Approved'].sum():,.2f}")
 
     no_sector = written[YEAR][written[YEAR]['Func'].isna()]
     if len(no_sector):
         unmapped = no_sector[no_sector['Func_mapped'].isna()]
         print(f"{YEAR}: lines with no sector: {len(no_sector):,} (executed {no_sector['Executed'].sum():,.2f}, approved "
-              f"{no_sector['Approved'].sum():,.2f}); sector from {map_source} for {len(no_sector) - len(unmapped):,}; left without: "
+              f"{no_sector['Approved'].sum():,.2f}); sector from {map_source} or UNIT_FUNC for {len(no_sector) - len(unmapped):,}; left without: "
               f"executed {unmapped['Executed'].sum():,.2f}, approved {unmapped['Approved'].sum():,.2f}")
         for (en, ar), u in unmapped.groupby(['Admin1', 'Admin1_ar'], sort=False):
             funcs = unit_funcs.get(arabic_key(ar))
             why = f"several sectors {funcs}" if isinstance(funcs, list) else 'no sector'
+            why += ' and not in UNIT_FUNC'
             if u['Executed'].sum() or u['Approved'].sum():
                 print(f"    {en!r}: {why}; executed {u['Executed'].sum():,.2f}, approved {u['Approved'].sum():,.2f}")
 
     if budget is not None and not other_year:
         # Executed as the budget sheet states it per unit against the sector sheets.
         by_unit = budget.groupby('Admin1', sort=False)[['budget_sheet_executed']].sum()
-        by_unit['sector_sheets'] = parsed[YEAR].groupby('Admin1')['Executed'].sum().reindex(by_unit.index).fillna(0)
+        by_unit['sector_sheets'] = sector_lines.groupby('Admin1')['Executed'].sum().reindex(by_unit.index).fillna(0)
         gaps = by_unit[(by_unit['budget_sheet_executed'] - by_unit['sector_sheets']).abs() > 0.5]
         print(f"{YEAR}: units whose executed differs between the budget sheet and the sector sheets: {len(gaps)}"
               f" (budget sheet minus sector sheets: {(gaps['budget_sheet_executed'] - gaps['sector_sheets']).sum():,.2f})")
@@ -398,7 +445,7 @@ for YEAR in YEARS:
 
     year_path = OUT_DIR / f"{YEAR}.csv"
     written[YEAR].to_csv(year_path, index=False, float_format="%.17g", lineterminator="\n", encoding="utf-8")
-    print(f"{YEAR}: {len(long) // len(CHAPTERS):,} {'units (budget sheet)' if other_year else 'unit x sector rows'} read ({blanks} blank cells); wrote {year_path}: "
+    print(f"{YEAR}: {len(long) // len(CHAPTERS):,} {'units (budget sheet)' if budget is not None else 'unit x sector rows'} read ({blanks} blank cells); wrote {year_path}: "
           f"{len(written[YEAR]):,} rows, {df[['Func', 'Admin1']].drop_duplicates().shape[0]} unit x Func pairs (Func empty if no sector), "
           f"{written[YEAR]['Approved'].notna().sum()} budget lines; "
           f"executed {written[YEAR]['Executed'].sum():,.2f} (of which unclassified: {parsed[YEAR].loc[parsed[YEAR]['code'] == UNCLASSIFIED, 'Executed'].sum():,.2f})")

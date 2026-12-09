@@ -27,8 +27,8 @@ def boost_bronze():
     # budget as lines of their own (Approved set, Econ1 and econ2 empty, Executed 0): where the year has budget
     # details (2026), one per unit x sector with Func set, Titles I-IV and unclassified (Title V left out, as from
     # the spending); otherwise (2025) one per unit with Func empty, every title included. Unclassified spending
-    # (recorded with no economic chapter) is a chapter of its own, Econ1 "Unclassified". A year whose sector
-    # sheets are of another year (2026) has its spending from the budget sheet by unit and chapter, with Func empty.
+    # (recorded with no economic chapter) is a chapter of its own, Econ1 "Unclassified". A year with the budget
+    # sheet (2025 on) has its spending from it, by unit and chapter, with Func empty.
     # Lines with no Func carry Func_mapped, their unit's sector where it has exactly one.
     return (spark.read
         .format("csv")
@@ -42,9 +42,9 @@ def boost_bronze():
 @dlt.table(name='yem_boost_silver')
 def boost_silver():
     return (dlt.read('yem_boost_bronze')
-        # the line's sector: the sheet's where it has one (Func), else its unit's (Func_mapped: for a budget line of a
-        # year with sector sheets, the sector the unit spends under that year; for a year without, the sector the
-        # budget details list the unit under)
+        # the line's sector: the source's where it has one (Func), else its unit's (Func_mapped: the sector the
+        # budget details list the unit under, 2025 using the 2026 budget details; the extract's UNIT_FUNC table for a
+        # unit they do not place under one sector)
         .withColumn('func_sector', coalesce(col('Func'), col('Func_mapped')))
         # the raw unit and sector columns; Spark column names are case-insensitive, so admin1 and func below would
         # overwrite them
@@ -150,8 +150,8 @@ def boost_silver():
 @dlt.table(name='yem_boost_gold')
 def boost_gold():
     # Spending lines only: approved and revised are null. The budget has no economic chapter, so its lines stay in
-    # silver and boost.yem_publish_budget. The 2026 spending (January-October), which has no sector, takes the unit's
-    # sector in the budget details (Func_mapped); a unit without one gets General public services.
+    # silver and boost.yem_publish_budget. The spending from 2025 on, which has no sector, takes the unit's sector
+    # in the 2026 budget details or the extract's UNIT_FUNC table (Func_mapped).
     return (dlt.read('yem_boost_silver')
         .filter(col('Approved').isNull())
         .withColumn('country_name', lit(COUNTRY))
@@ -185,7 +185,7 @@ def publish_lines(lines):
         .withColumnRenamed('year', 'Year'))
 
 @dlt.table(name='boost.yem_publish_expenditure',
-           comment="Yemen's central government spending from the Ministry of Finance's yearly expenditure workbooks, from 2023 on: executed amounts by spending unit, sector and economic chapter, with the sector, unit, title and chapter labels in English and Arabic. Title V (lending and loan repayments) is excluded; unclassified spending (recorded with no economic chapter) is included under Econ1 Unclassified, as Other expenses. 2026 covers January to October and comes from the budget sheet, by spending unit and economic chapter with no sector. Where the source has no sector (2026), the function follows the sector the 2026 budget details list the spending unit under; Func keeps the source's value and Func_sector is the sector used. Columns prefixed boost_ hold the harmonized BOOST classification.")
+           comment="Yemen's central government spending from the Ministry of Finance's yearly expenditure workbooks, from 2023 on: executed amounts by spending unit, sector and economic chapter, with the sector, unit, title and chapter labels in English and Arabic. Title V (lending and loan repayments) is excluded; unclassified spending (recorded with no economic chapter) is included under Econ1 Unclassified, as Other expenses. 2023 and 2024 come from the sector sheets; from 2025 the spending comes from the budget sheet, by spending unit and economic chapter with no sector, and 2026 covers January to October. Where the source has no sector (2025 on), the function follows the sector the 2026 budget details list the spending unit under, in 2025 as in 2026, or an explicit assignment for the units they do not place under one sector (the central appropriations and the Local Council under General public services); Func keeps the source's value and Func_sector is the sector used. Columns prefixed boost_ hold the harmonized BOOST classification.")
 def yem_publish_expenditure():
     # The spending lines: the BOOST tab's columns in its order, then the columns it does not have, then the
     # harmonized columns prefixed boost_.
@@ -197,7 +197,7 @@ def yem_publish_expenditure():
     )
 
 @dlt.table(name='boost.yem_publish_budget',
-           comment="Yemen's central government budget (approved) from the Ministry of Finance: 2026 from the budget details, by spending unit and sector, Titles I-IV and unclassified amounts (central and local), matching the spending's coverage; 2025 from the budget sheet of the expenditure workbook, one figure per spending unit with no sector, which includes Title V amounts. The budget lines carry no economic breakdown. Where the source has no sector (2025), the function follows the sector the spending unit spends under on the 2025 sector sheets; Func keeps the source's value and Func_sector is the sector used. Columns prefixed boost_ hold the harmonized BOOST classification.")
+           comment="Yemen's central government budget (approved) from the Ministry of Finance: 2026 from the budget details, by spending unit and sector, Titles I-IV and unclassified amounts (central and local), matching the spending's coverage; 2025 from the budget sheet of the expenditure workbook, one figure per spending unit with no sector, which includes Title V amounts. The budget lines carry no economic breakdown. Where the source has no sector (2025), the function follows the sector the 2026 budget details list the spending unit under, or an explicit assignment for the units they do not place under one sector (the central appropriations under General public services, the Central Organization for Political Security under Public order and safety); Func keeps the source's value and Func_sector is the sector used. Columns prefixed boost_ hold the harmonized BOOST classification.")
 def yem_publish_budget():
     # The budget lines: unit and sector (where the source has one) and the appropriation; they have no economic
     # chapter, so no econ, econ_sub or rigidity.

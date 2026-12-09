@@ -23,7 +23,7 @@ this folder turn the raw files into the country's DLT tables and the cross-count
 | `YEM_transform_load_dlt.py` | DLT pipeline; lines with no sector in the source take their spending unit's sector. Read by the cross-country aggregate | `yem_boost_bronze`, `yem_boost_silver`, `yem_boost_gold`, `boost.yem_publish_expenditure`, `boost.yem_publish_budget`, `boost.yem_publish_budget_execution_by_admin2` |
 
 The label translations (sector, title and chapter, English to Arabic) and the sector-to-Func tables are kept in the
-extract (`SECTOR_FUNC`, `FUNC_AR`, `CHAPTERS`, `ECON1_AR`, `DETAILS_SECTOR_FUNC`). There is no auxiliary mapping file.
+extract (`SECTOR_FUNC`, `FUNC_AR`, `CHAPTERS`, `ECON1_AR`, `DETAILS_SECTOR_FUNC`, `UNIT_FUNC`). There is no auxiliary mapping file.
 
 ## Data source
 
@@ -43,11 +43,12 @@ extract (`SECTOR_FUNC`, `FUNC_AR`, `CHAPTERS`, `ECON1_AR`, `DETAILS_SECTOR_FUNC`
     line in each of eight sectors.
 * **Known changes between deliveries**:
   * The budget-link sheet appears from the 2025 file.
-  * The January-October 2026 file carries eleven sector sheets of 2025 (only Public debt is of 2026), so its spending
-    is read from the budget-link sheet, by unit and chapter, with no sector.
+  * The January-October 2026 file carries eleven sector sheets of 2025 (only Public debt is of 2026), so they
+    cannot give the 2026 sector of a unit; the budget details do.
   * The latest 2026 delivery has Arabic sheet names, which the extract does not read; use a copy with the English
     sheet names.
-  * The 2025 Education sheet omits 0.9bn that the summary and budget-link sheets carry for five institutes.
+  * The 2025 Education sheet omits 0.9bn that the summary and budget-link sheets carry for five institutes; their
+    spending is in the data (read from the budget-link sheet) with no sector.
   * In 2025 the Central Organization for Political Security is merged into the National Security Agency (renamed
     `الجهاز المركزي لأمن الدولة`): its row is empty from 2025 and its budget is zero in 2026.
 
@@ -56,7 +57,7 @@ extract (`SECTOR_FUNC`, `FUNC_AR`, `CHAPTERS`, `ECON1_AR`, `DETAILS_SECTOR_FUNC`
 1. Save the expenditure workbook as `Data from authorities/Yemen/YYYY.xlsx` and, if delivered, the budget details as
    `YYYY_budget_details.xlsx`, both on the volume.
 2. Run `YEM_extract_raw_microdata_excel_to_csv.py`. It processes every year it finds. Read its output:
-   * the sheets of another year, if any (their spending is then taken from the budget-link sheet);
+   * the sheets of another year, if any (the units' sectors are then taken from the budget details);
    * the units whose spending differs between the budget-link sheet and the sector sheets;
    * the budget lines written, and what was left out (Title V);
    * the lines left without a sector, and why.
@@ -68,8 +69,15 @@ extract (`SECTOR_FUNC`, `FUNC_AR`, `CHAPTERS`, `ECON1_AR`, `DETAILS_SECTOR_FUNC`
 The harmonised columns follow the formulas of the workbook's `Executed` sheet; the rule for each is in a comment
 beside it in the transform.
 
-* **Spending lines**: one per year x sector x spending unit x economic chapter, as in the workbook's `BOOST` tab. The
-  Electricity sector counts under Economic Affairs. A unit appears under a sector only in the years it spends there.
+* **Spending lines**:
+  * 2023 and 2024 (no budget-link sheet): from the sector sheets, one line per year x sector x spending unit x
+    economic chapter, as in the workbook's `BOOST` tab. The Electricity sector counts under Economic Affairs. A unit
+    appears under a sector only in the years it spends there.
+  * From 2025 (the files with the budget-link sheet): from the budget-link sheet, one line per year x spending unit
+    x economic chapter, with no sector. A unit is written if it spends in the year or has a budget line, zeros
+    included, so every budget line has spending lines for its unit. In 2025, where the budget lines are the
+    budget-link sheet's, every unit of the sheet is written, with a budget line even when its appropriation is zero. The sector sheets of the year (2025) are read
+    only for the unit names.
 * **Dropped**, from spending: Title V, "Assets and liabilities" (lending, acquisition of financial assets, loan
   repayments): outside the workbook's total and every function formula.
 * **Unclassified spending** (chapter 99, recorded with no economic chapter) is kept, as a chapter of its own: `Econ1`
@@ -90,14 +98,30 @@ beside it in the transform.
     separated by unit: the 2025 appropriation includes about 249.1bn of Title V (the 2025 column of the 2026 budget
     details, sheet `موقف النفقات`). The 2025 budget therefore exceeds the spending's coverage by about 249bn;
     budget execution rates for 2025 are understated, mostly in General public services.
-* **Sector of lines with none** (the 2025 budget lines, the 2026 spending): the extract writes `Func_mapped`, the
-  unit's sector where it has exactly one; `Func` stays as the source has it.
-  * 2025: the sector sheet on which the unit spends in 2025 (interest and Title V aside; unclassified spending
-    counts, as it shows where the unit sits).
-  * 2026: the sector the budget details list the unit under, matched on its Arabic name.
-  * Left without: units with no 2025 spending (17.0bn of 2025 budget: the five education institutes, Political
-    Security, and universities and small bodies with no spending); in 2026 the central appropriations (one unit in
-    the spending, eight sectors in the budget: 446.0bn of spending) and the Local Council (7.0bn).
+* **Sector of lines with none** (the budget-link sheet's lines: the 2025 budget, the spending from 2025): the
+  extract writes `Func_mapped`, the sector the budget details list the unit under, matched on its Arabic name,
+  where the unit sits under exactly one; `Func` stays as the source has it.
+  * 2026: the 2026 budget details. 2025 has no budget details of its own and takes the 2026 ones too (the nearest
+    year that has them), so a unit has the same sector in both years.
+  * A unit the budget details do not place under one sector takes the sector the extract's `UNIT_FUNC` table gives
+    it (below). No line is left without a sector.
+  * An interest line with an amount takes `Debt`, the sector sheet interest is recorded on in 2023-2025 (the
+    transform sends interest to General public services whatever the sector).
+
+  | Unit | Sector assigned | Basis | Amounts |
+  |---|---|---|---|
+  | Central appropriations (`الاعتمادات المركزية`) | General Public Services | Eight sectors in the 2026 budget details, 95% of it under Public Services; on the Public Services sheet in 2023-2025 | 1,024.5bn spent and 1,199.1bn budget in 2025; 332.8bn spent in 2026 |
+  | Central Organization for Political Security | Public Safety | Public Order sheet in 2023-2024; merged into the National Security Agency, which the 2026 budget details list under Public Order | 13.3bn budget in 2025 |
+  | Local Council (`المجلس المحلي`) | General Public Services | Public Services sheet in 2023-2025; no line in the budget details | 10.0bn spent in 2025, 7.0bn in 2026 |
+  | Community colleges of Yarim, Elkhabt, Alluhaya, Saada | Education | As every other community college; under the Ministry of Higher Education on the budget details' revenue sheet | none |
+  | Fund for the families of the martyrs and wounded; Jabr Al-Dar fund | Social Protection | As the land compensation fund and the martyrs' families authority in the budget details | none |
+  | Supreme Economic Council; Technical Office for Privatization; Yemeni Linguistic Science Society | General Public Services | Under the Council of Ministers on the revenue sheet | none |
+  | Ministry of House of Representatives and Shura Council Affairs | General Public Services | As Parliament and the Consultative Council | none |
+  | National Authority for Remote Sensing and GIS | Economic Affairs | Listed between the Communications and Transportation ministries | none |
+  | National Museum of Science | Culture and arts | As the antiquities and museums authority | none |
+  | Office of the General Commissioner | General Public Services | No indication in the files | none |
+
+  The units with no amounts are judgement calls, to confirm with the country expert; they change no figure.
   * The transform uses `Func_mapped` where `Func` is empty; lines with neither get the catch-all func. The publish
     tables keep `Func` as the source has it and show the sector used as `Func_sector`.
 * **Publish tables**: spending and budget come at different granularity, so they are published as two
@@ -121,10 +145,12 @@ beside it in the transform.
   to one, from the tables in the extract; `Admin1_ar` is the unit's name on the year's Public Services sheet. The two
   units named "Yemen Studies and Research Center" in English keep their two Arabic names.
 * **Breaks in the series**:
-  * The 2026 budget details place four units in another sector than their 2023-2025 spending: Public Works and
+  * The 2026 budget details place four units in another sector than the 2023-2024 sector sheets: Public Works and
     Highways and Tourism under Economic affairs, Water and Environment and the General Authority for Water Resources
-    under Housing. Their 2026 lines follow the budget details, so Roads sits under Housing to
-    2025 and under Economic affairs in 2026.
+    under Housing. Their lines follow the budget details from 2025, so Roads sits under Housing to 2024 and under
+    Economic affairs from 2025.
+  * From 2025 the central appropriations' sector is assigned (General Public Services); in 2023-2024 they sit on
+    the Public Services and Public debt sheets, which gives the same result.
   * 2026 covers January to October only.
 
 ## Quality checks - Country Specific
