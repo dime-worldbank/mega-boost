@@ -26,11 +26,15 @@ PUBLISH_WITH_BOOST = True
 APPLY_BLUE_FONT_IF_MISSING = False
 
 OUTPUT_DIR = f"{TOP_DIR}/Workspace/output_excel"
+OUTPUT_DIR_INTERNAL = f"{TOP_DIR}/Workspace/output_excel_internal"
+
 INPUT_AUXI_DIR = f"{TOP_DIR}/Documents/input/Auxiliary"
 
 CCI_FILE_PATH = f"{TOP_DIR}/Workspace/cci_csv/ALB/Executed.csv"
 
 OUTPUT_FILE_PATH = f"{OUTPUT_DIR}/Albania BOOST.xlsx"
+OUTPUT_FILE_PATH_INTERNAL = f"{OUTPUT_DIR_INTERNAL}/Albania BOOST.xlsx"
+
 SOURCE_FILE_PATH = f"{INPUT_DIR}/Albania BOOST.xlsx"
 # Must share a schema with the OUTPUT_DIR volume: the DDH harvester only publishes files from a volume in the table's own schema
 TARGET_TABLE = 'prd_mega.sboost4.alb_publish'
@@ -304,42 +308,58 @@ for sheet in required_sheets:
     if sheet not in source_wb.sheetnames:
         raise KeyError(f"Required sheet '{sheet}' is missing in the source workbook.")
 
-# pandas.to_excel() cannot write directly to DBFS paths like '/dbfs/...'.
-# Workaround: write to a temporary local file, then copy it to the target DBFS location.
-with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=True) as tmp:
-    temp_path = tmp.name
+# Convert the data sheets to pandas once and reuse them for both output versions
+raw_data = spark_to_pandas_with_reorder(source_wb["Data_Expenditures"], raw_data, PUBLISH_WITH_BOOST)
+revenue = spark.table(TARGET_TABLE_REVENUE)
+revenue = spark_to_pandas_with_reorder(source_wb["Data_Revenues"], revenue, PUBLISH_WITH_BOOST)
 
-    # openpyxl was too resource-intensive for writing Excel files with formatting and styles for our use case.
-    # Given our cluster limitations, xlsxwriter was the only viable solution for efficient output.
-    with pd.ExcelWriter(temp_path, engine='xlsxwriter') as writer:
-        raw_data = spark_to_pandas_with_reorder(source_wb["Data_Expenditures"], raw_data, PUBLISH_WITH_BOOST)
-        raw_data.to_excel(writer, sheet_name='Data_Expenditures', index=False)
+# Two versions:
+#   - internal: includes the Executed and Approved sheets
+#   - regular (public): data sheets only
+output_versions = [
+    (OUTPUT_FILE_PATH_INTERNAL, True),
+    (OUTPUT_FILE_PATH, False),
+]
 
-        revenue = spark.table(TARGET_TABLE_REVENUE)
-        revenue = spark_to_pandas_with_reorder(source_wb["Data_Revenues"], revenue, PUBLISH_WITH_BOOST)
-        revenue.to_excel(writer, sheet_name='Data_Revenues', index=False)
+for output_path, include_summary_sheets in output_versions:
+    # pandas.to_excel() cannot write directly to DBFS paths like '/dbfs/...'.
+    # Workaround: write to a temporary local file, then copy it to the target DBFS location.
+    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=True) as tmp:
+        temp_path = tmp.name
 
-        # Access the xlsxwriter workbook and sheet objects
-        target_wb  = writer.book
+        # openpyxl was too resource-intensive for writing Excel files with formatting and styles for our use case.
+        # Given our cluster limitations, xlsxwriter was the only viable solution for efficient output.
+        with pd.ExcelWriter(temp_path, engine='xlsxwriter') as writer:
+            raw_data.to_excel(writer, sheet_name='Data_Expenditures', index=False)
+            revenue.to_excel(writer, sheet_name='Data_Revenues', index=False)
 
-        # add name manager to the target workbook
-        for name, defn in source_wb.defined_names.items():
-            if name in ["level", "econ0", "econ_func"]:
-                continue
-            target_wb.define_name(name, f"={defn.attr_text}")
+            # Access the xlsxwriter workbook (used globally by update_excel_with_new_values)
+            target_wb = writer.book
 
-        # Create an 'Executed' sheet
-        target_ws = target_wb.add_worksheet('Executed')  
-        source_ws = source_wb['Executed'] 
-        update_excel_with_new_values(target_ws, source_ws, executed)
+            # add name manager to the target workbook
+            for name, defn in source_wb.defined_names.items():
+                if name in ["level", "econ0", "econ_func"]:
+                    continue
+                # Skip names pointing at sheets that are not in the regular version
+                if not include_summary_sheets and any(s in defn.attr_text for s in required_sheets):
+                    continue
+                target_wb.define_name(name, f"={defn.attr_text}")
 
-        # Create an 'Approved' sheet
-        target_ws = target_wb.add_worksheet('Approved')  
-        source_ws = source_wb['Approved'] 
-        update_excel_with_new_values(target_ws, source_ws, approved)
+            if include_summary_sheets:
+                # Create an 'Executed' sheet
+                target_ws = target_wb.add_worksheet('Executed')
+                source_ws = source_wb['Executed']
+                update_excel_with_new_values(target_ws, source_ws, executed)
 
-    source_wb.close()
-    shutil.copy(temp_path, OUTPUT_FILE_PATH)
+                # Create an 'Approved' sheet
+                target_ws = target_wb.add_worksheet('Approved')
+                source_ws = source_wb['Approved']
+                update_excel_with_new_values(target_ws, source_ws, approved)
+
+        shutil.copy(temp_path, output_path)
+        logger.info(f"Wrote {output_path} (Executed/Approved included: {include_summary_sheets})")
+
+source_wb.close()
 
 # COMMAND ----------
 
@@ -411,3 +431,4 @@ with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=True) as tmp:
             project_lab_df.to_excel(writer, sheet_name='project_lab', index=False)
             
     shutil.copy(temp_path, OUTPUT_MISSING_DESC_FILE_PATH)
+
