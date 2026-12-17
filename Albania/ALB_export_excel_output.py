@@ -33,7 +33,7 @@ INPUT_AUXI_DIR = f"{TOP_DIR}/Documents/input/Auxiliary"
 
 CCI_FILE_PATH = f"{TOP_DIR}/Workspace/cci_csv/ALB/Executed.csv"
 
-OUTPUT_FILE_PATH = f"{OUTPUT_DIR}/Albania BOOST.xlsx"
+OUTPUT_FILE_PATH = f"{OUTPUT_DIR}/Albania BOOST Expenditure and Revenue.xlsx"
 OUTPUT_FILE_PATH_INTERNAL = f"{OUTPUT_DIR_INTERNAL}/Albania BOOST.xlsx"
 
 SOURCE_FILE_PATH = f"{INPUT_DIR}/Albania BOOST.xlsx"
