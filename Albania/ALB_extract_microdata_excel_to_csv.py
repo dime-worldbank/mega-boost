@@ -86,8 +86,9 @@ for sheet_name in ['Data_Expenditures', 'Data_Revenues']:
 
     csv_file_path = f'{microdata_csv_dir}/{sheet_name}.csv'
     df = pd.read_excel(filename, sheet_name=sheet_name)
-    # Handle null and unnamed columns
-    header = [col_name for col_name in df.columns if normalize_cell(is_named_column(col_name))]
+    # Handle null and unnamed columns; exclude pre-computed boost_* columns (derived in the DLT pipeline)
+    header = [col_name for col_name in df.columns
+              if normalize_cell(is_named_column(col_name)) and not str(col_name).startswith('boost_')]
     df = df[header]
     df = df.dropna(how='all')
     df = df.applymap(normalize_cell)
@@ -104,3 +105,4 @@ for sheet_name in ['Data_Expenditures', 'Data_Revenues']:
 
     check_missing_years(expected_years, existing_years)
     print("All expected years are present")
+

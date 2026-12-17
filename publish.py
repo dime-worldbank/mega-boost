@@ -37,7 +37,7 @@ ALTER TABLE {TARGET_TABLE} SET TAGS (
     'category' = 'Public Sector',
     'subcategory' = 'Financial Management',
     'frequency' = 'Annually',
-    'collections' = 'Financial Management (FM), BOOST - Public Expenditure Database',
+    'collections' = 'BOOST - Public Expenditure Database',
     'source' = 'BOOST',
     'domain' = 'Budget',
     'subdomain' = 'Budget & Cost Accounting',
