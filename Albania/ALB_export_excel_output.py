@@ -7,6 +7,7 @@
 
 # COMMAND ----------
 
+import gc
 import os
 import tempfile
 import shutil
@@ -360,6 +361,11 @@ for output_path, include_summary_sheets in output_versions:
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
         shutil.copy(temp_path, output_path)
         logger.info(f"Wrote {output_path} (Executed/Approved included: {include_summary_sheets})")
+
+    # Each workbook holds ~1M rows of cell buffers; free this one before building the next
+    del writer
+    target_wb = target_ws = None
+    gc.collect()
 
 source_wb.close()
 
