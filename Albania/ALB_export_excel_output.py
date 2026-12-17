@@ -7,6 +7,7 @@
 
 # COMMAND ----------
 
+import os
 import tempfile
 import shutil
 
@@ -356,6 +357,7 @@ for output_path, include_summary_sheets in output_versions:
                 source_ws = source_wb['Approved']
                 update_excel_with_new_values(target_ws, source_ws, approved)
 
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
         shutil.copy(temp_path, output_path)
         logger.info(f"Wrote {output_path} (Executed/Approved included: {include_summary_sheets})")
 
