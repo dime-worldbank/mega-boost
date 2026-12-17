@@ -359,7 +359,10 @@ for output_path, include_summary_sheets in output_versions:
                 update_excel_with_new_values(target_ws, source_ws, approved)
 
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        shutil.copy(temp_path, output_path)
+        # Stage beside the target and rename into place so readers such as the DDH harvester never see a partial workbook
+        staging_path = os.path.join(os.path.dirname(output_path), f".{os.path.basename(output_path)}.tmp")
+        shutil.copy(temp_path, staging_path)
+        os.replace(staging_path, output_path)
         logger.info(f"Wrote {output_path} (Executed/Approved included: {include_summary_sheets})")
 
     # Each workbook holds ~1M rows of cell buffers; free this one before building the next
