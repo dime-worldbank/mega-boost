@@ -54,7 +54,7 @@ raw_data = (
 )
 
 tag_code_mapping =  pd.read_csv(TAG_MAPPING_PATH)
-years = [str(year) for year in sorted(raw_data.select("year").distinct().rdd.flatMap(lambda x: x).collect())]
+years = [str(year) for year in sorted(row[0] for row in raw_data.select("year").distinct().collect())]
 
 def create_pivot(df, parent, child, agg_col ):
     filtered_mapping = tag_code_mapping[~tag_code_mapping['subnational']]
@@ -93,7 +93,7 @@ def create_pivot(df, parent, child, agg_col ):
         .drop("category", "parent", "child", "parent_type", "child_type", "subnational")
     )
 
-    total_matches = result.select("code").distinct().rdd.flatMap(lambda x: x).collect()
+    total_matches = [row[0] for row in result.select("code").distinct().collect()]
     logging.info(f"Matched {agg_col} entries for {parent}, {child} : {len(total_matches)} ")
 
     return result
