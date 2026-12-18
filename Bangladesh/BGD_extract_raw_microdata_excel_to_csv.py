@@ -66,22 +66,28 @@ def read_keys(path):
     return econ_by_code7, admin_by_code3
 
 
-def export_year(path):
-    """End year of the export's title row, e.g. 'FISCAL YEAR : 2021-22' -> 2022."""
+def export_sheet(path):
+    """(end year, sheet name) of the sheet whose title row reads e.g. 'FISCAL YEAR : 2021-22' -> 2022.
+    Country-team copies of an export can carry extra sheets (pivot summaries) before the data."""
     wb = openpyxl.load_workbook(path, read_only=True)
     try:
-        title = next(wb.worksheets[0].iter_rows(max_row=1, values_only=True))[0]
+        titles = {ws.title: next(ws.iter_rows(max_row=1, values_only=True), (None,))[0] for ws in wb.worksheets}
     finally:
         wb.close()
-    match = re.search(r'(\d{2})(\d{2})\s*-\s*(\d{2})', str(title or ''))
-    if not match:
-        raise ValueError(f"{os.path.basename(path)}: no fiscal year in title row {title!r}")
-    return int(match.group(1) + match.group(3))
+    for sheet, title in titles.items():
+        match = re.search(r'fiscal year\s*:\s*(\d{2})(\d{2})\s*-\s*(\d{2})', str(title or ''), re.IGNORECASE)
+        if match:
+            return int(match.group(1) + match.group(3)), sheet
+    raise ValueError(f"{os.path.basename(path)}: no sheet with a fiscal year title row, found {titles}")
+
+
+def export_year(path):
+    return export_sheet(path)[0]
 
 
 def read_export(path):
-    year = export_year(path)
-    df = pd.read_excel(path, header=2, dtype=str)
+    year, sheet = export_sheet(path)
+    df = pd.read_excel(path, sheet_name=sheet, header=2, dtype=str)
     df['EXECUTED'] = pd.to_numeric(df['EXECUTED'])
     df = df[df['EXECUTED'].notna()]
     df = df[list(EXPORT_COLUMNS)].rename(columns=EXPORT_COLUMNS)

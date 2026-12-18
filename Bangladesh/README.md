@@ -42,7 +42,7 @@ leading digits:
 | Column | Rule | CCI line |
 |---|---|---|
 | filter | `ECON 1` 3 (recurrent) or 4 (capital); drops 7 assets, 8 liabilities | Total expenditures |
-| admin0 | Regional when `ADMIN1` starts with `CAFO` or `DAFO` | Subnational (`admin0` `*CAFO`, `*DAFO`) |
+| admin0 | Regional when `ADMIN1` starts with `DAFO` (district) or `UAO`/`UAFO` (upazila); `CAFO` (central ministry) and `DCA` (division) are Central. 2019–2021 apply the same offices to the workbook's `ADMIN0` | Differs from the CCI, whose subnational formula uses `*CAFO` + `*DAFO`; corrected per the country team |
 | func | from `FUNC1` / `FUNC_GROUP`; ministry 145 / 14503 → Environmental protection | functional lines |
 | func_sub | ministry 122 → Public Safety, rest of public order → Judiciary; 124 → Primary, 125 → Secondary Education | judiciary, public safety, primary/secondary education |
 | econ | `ECON 1` 4 → Capital; `ECON 2` 31 Wage bill, 32 Goods and services, 34 Interest, 35 Subsidies; Social Assistance/Pensions → Social benefits; rest Other | economic lines |

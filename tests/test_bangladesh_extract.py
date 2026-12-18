@@ -148,6 +148,15 @@ class BangladeshExtractTest(unittest.TestCase):
             run()
         self.assertIn("2022", str(ctx.exception))
 
+    def test_reads_data_sheet_when_pivot_sheet_first(self):
+        # Country-team copies sometimes carry a pivot summary as the first sheet
+        write_workbook(os.path.join(EXPORT_DIR, "EXP_2021_22.xlsx"), {
+            "Sheet1": [["ECON1", "(All)"], [], ["Row Labels", "Sum of EXECUTED"], ["3511101-Agriculture subsidy", 5]],
+            "2021-22": [["FISCAL YEAR : 2021-22"], ["(Amount in Taka)"], EXPORT_HEADER, export_row(executed=1000)],
+        })
+        run()
+        self.assertEqual(read_csv(2022).executed.tolist(), [1000])
+
     def test_title_without_year_fails(self):
         write_export("EXP_2021_22.xlsx", "FISCAL YEAR :", [export_row()])
         with self.assertRaises(AssertionError) as ctx:

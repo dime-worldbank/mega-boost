@@ -46,7 +46,9 @@ def boost_2019_to_2021_silver():
             ).otherwise('Central Scope')
         ).withColumn(
             'admin0', 
-            when((col('ADMIN0').endswith('CAFO') | col('ADMIN0').endswith('DAFO')), 'Regional')
+            # District (DAFO) and upazila (UAO) offices; CAFO is the central ministry office, per the
+            # country team (the CCI's subnational formula used CAFO + DAFO)
+            when(col('ADMIN0').isin(['DAFO', 'UAO']), 'Regional')
             .otherwise('Central')
         ).withColumn(
             'admin1',
@@ -148,7 +150,8 @@ def boost_2022_onward_silver():
         .filter(code('econ1').isin(['3', '4']))
         .withColumn(
             'admin0',
-            when(col('admin1').startswith('CAFO') | col('admin1').startswith('DAFO'), 'Regional')
+            # Same offices as the 2019-2021 rule; the exports carry them as the first word of ADMIN1
+            when(col('admin1').rlike(r'^(DAFO|UAO|UAFO)\b'), 'Regional')
             .otherwise('Central')
         ).withColumn(
             'geo1',
