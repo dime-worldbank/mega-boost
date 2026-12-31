@@ -4,16 +4,8 @@
 
 #### Budget & Expenditure:
 
-https://www.minhacienda.gov.co/es/web/pte/presupuesto-general-nacion/seguimiento-ejecucion-presupuestal-gastos/
-
-- Select year
-- Select Diciembre (December)
-- Find 02. Cuadros informe de ejecución Diciembre (02. Execution report tables December) > Download
-
-In OneDrive:
-
-- Move it into Colombia public > Data from authorities > central > egresos > other, rename as year.xlsx e.g. 2024.xlsx
-- Open it in excel and save datasheet "Cuadro No. 7" to its own file named e.g. "2024 Ejecución Presupuesto General de la Nación detalle por Sector, entidad y rubro.xlsx" in the parent folder "egresos"
+From datos.gov.co, via `download_datos_gov_co.py` (see [Expenditure pipeline](#expenditure-pipeline)).
+This replaced the manual download of MinHacienda's December execution tables (Cuadro No. 7).
 
 #### Revenue:
 
@@ -35,11 +27,11 @@ https://www.dnp.gov.co/LaEntidad_/subdireccion-general-descentralizacion-desarro
 
 #### Budget & Expenditure:
 
-Example files for 2024:
-- 2024_Ejecución de Gastos.xlsx
-- 2024_Programación de Gastos.xlsx
+2023 onward comes from datos.gov.co, via `download_datos_gov_co.py`. The DNP workbooks are only
+needed for 2019–2022 (`{year}_FUT_GastosFuncionamiento.xlsx` / `_GastosInversion.xlsx` to 2020,
+then `{year}_EJECUCION_DE_GASTOS.xlsx`), and those are already in BOOSTProcessed.
 
-Save to OneDrive > Colombia public > Data from authorities > subnational > gastos
+Saved in OneDrive > Colombia public > Data from authorities > subnational > gastos
 
 #### Revenue:
 
@@ -50,6 +42,50 @@ needed for 2019–2022, and those are already in BOOSTProcessed:
   (2022: `2022_Ejecucion_de_Ingresos (1).xlsx` and `2022 approved.xlsx`)
 
 Saved in OneDrive > Colombia public > Data from authorities > subnational > ingresos
+
+## Expenditure pipeline
+
+`transform_load_raw_dlt.py` builds `col_boost_gold` from central and subnational spending.
+`download_datos_gov_co.py` also writes the expenditure snapshots, and `extract_expenditure_to_csv.py`
+(run with `%run` from `extract_raw_microdata_excel_to_csv`) turns them into the CSVs the DLT reads.
+
+| Level | Years | Source | Extract output |
+|---|---|---|---|
+| Central | 2019+ | `datos_gov_co/pgn_gastos_{year}.csv`: MinHacienda's *Información de Gastos del PGN* (`5phs-yqfw`), December, current-year execution only | `central_gastos_{year}.csv` |
+| Subnational | 2013–2020 | `subnational/gastos/{year}_FUT_Gastos{Funcionamiento,Inversion}.xlsx` | `subnational_gastos_{year}_FUT_*.csv` |
+| Subnational | 2021–2022 | `subnational/gastos/{year}_EJECUCION_DE_GASTOS.xlsx` | `subnational_gastos_{year}_EJECUCION_DE_GASTOS.csv` |
+| Subnational | 2023+ | `datos_gov_co/cuipo_gastos_ejecucion_{year}.csv`: the Contraloría's CUIPO *Ejecución de Gastos* (`4f7r-epif`), December, departments and municipalities, summed on the server by entity, concept, budget section and vigencia | `subnational_gastos_{year}_EJECUCION_DE_GASTOS.csv` |
+
+### Decisions: expenditure
+
+- **Central keeps Cuadro No. 7's shape.** The extract rebuilds its columns from the PGN fields,
+  so the BOOST mapping is unchanged: `func1` is the sector, `admin1` the entity code and name,
+  `econ1`/`econ2` the expense type and detail in Cuadro No. 7's wording (debt under
+  *Funcionamiento*), and `econ3` the budget line, e.g. `03-03-01-999- OTRAS TRANSFERENCIAS`.
+  An expense detail not in `ECON2_BY_TYPE_DETAIL` fails the extract.
+- **Reservas and cuentas por pagar are left out.** They're earlier years' commitments paid this
+  year and already counted in their own year. Without them, totals equal Cuadro No. 7 in every
+  year from 2019 to 2025.
+- **National debt service is General public services.** The Cuadro No. 7 parser put the
+  *Servicio de la Deuda Pública Nacional* block under the entity listed above it (191402 *Fondo
+  Pasivo Social de Ferrocarriles – Pensiones*), whose code maps to Social protection. That moved
+  44–102 tn COP a year (2019–2025) of debt service into Social protection. The PGN gives the debt its own
+  entity (140100). The economic classification (*Interest on debt*) didn't change.
+- **The PGN reports entities under their current sector and code.** Entities that moved, e.g.
+  Ministerio de Ciencia (410600 → 460200) and INSOR and INCI (Education → the equality sector),
+  appear under the new sector in every year, about 0.02 tn COP of Education in 2019–2021.
+- **Sector names have no accents in the PGN**, so the BOOST mapping compares them without accents.
+- **Subnational 2023+ includes the 7 municipalities with non-standard codes**, as the DNP
+  workbooks did. `auxiliary/subnational_entity_overrides.csv` now gives them a department.
+- **`expected_subnational_by_year.csv`'s 2023 row count is the snapshot's (132,968).** The
+  snapshot sums repeated lines on the server, so there are fewer rows than in the DNP workbook;
+  the 2023 totals are unchanged.
+
+### Adding a year (expenditure)
+
+Run `download_datos_gov_co.py` (see the revenue [Adding a year](#adding-a-year)), then the
+Colombia job. If the extract fails on `Unmapped central expense type/detail`, add the code to
+`ECON2_BY_TYPE_DETAIL` in the Cuadro No. 7 wording the BOOST mapping expects.
 
 ## Revenue pipeline
 
@@ -75,6 +111,7 @@ uncategorised.
    - `cuipo_ingresos_ejecucion_{year}.csv` and `cuipo_ingresos_programacion_{year}.csv`:
      subnational revenue, the December period of the Contraloría's CUIPO datasets (`9axr-9gnb`,
      `22ah-ddsj`), 2023 onward, departments and municipalities only
+   - the expenditure snapshots listed under [Expenditure pipeline](#expenditure-pipeline)
 
    It writes only complete years and rewrites all of them on each run, which picks up
    revisions. Once IT allowlists `www.datos.gov.co` for job clusters, the extract can fetch

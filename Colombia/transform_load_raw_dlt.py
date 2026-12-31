@@ -2,7 +2,7 @@
 import dlt
 from pyspark.sql.functions import substring, col, lit, when, element_at,\
   split, upper, length, lead, expr, trim, lpad, concat, concat_ws, last,\
-  coalesce, size, count, sum, lower
+  coalesce, size, count, sum, lower, translate
 from pyspark.sql.window import Window
 from pyspark.sql.types import IntegerType
 
@@ -18,6 +18,13 @@ CSV_READ_OPTIONS = {
     "quote": '"',
     "escape": '"',
 }
+
+def entity_overrides():
+    return (spark.read
+      .format("csv")
+      .options(**CSV_READ_OPTIONS)
+      .schema("override_codigo_fut STRING, override_adm1_name STRING, override_adm2_name STRING")
+      .load(f'{COUNTRY_MICRODATA_DIR}/subnational_entity_overrides.csv'))
 
 ## Subnational: 2021 onwards ##
 
@@ -134,6 +141,11 @@ def col_subnat_recent_silver():
         .otherwise(col("nso_code_padded"))
         .cast('integer'))
       .join(adm_lookup, on=["nso_code"], how="left")
+      # Municipalities whose FUT code doesn't end in their DANE code (or that the lookup predates)
+      .join(entity_overrides(), on=col("codigofut").cast('string') == col("override_codigo_fut"), how="left")
+      .withColumn("adm1_name", coalesce(col("override_adm1_name"), col("adm1_name")))
+      .withColumn("adm2_name", coalesce(col("override_adm2_name"), col("adm2_name")))
+      .drop("override_codigo_fut", "override_adm1_name", "override_adm2_name")
     )
 
     # Interpolate missing Pagos values
@@ -364,66 +376,23 @@ def col_subnat_quality():
 
 ## Central ##
 
-@dlt.expect_or_drop("year_not_null", "year IS NOT NULL")
-@dlt.table(name=f'col_central_bronze')
-def col_central_bronze():
-    windowSpec = Window.partitionBy("year").orderBy('raw_row_id')
-    return (spark.read
-      .format("csv")
-      .options(**CSV_READ_OPTIONS)
-      .option("inferSchema", "true")
-      .load(f'{COUNTRY_MICRODATA_DIR}/central_execution_*.csv')
-      .withColumn( # Add a new column that references the next row's value
-        "entidad_next_row", lead(col("EntidadDetalle"), offset=1).over(windowSpec))
-      .withColumn( # Add a new column that references the next next row's value
-        "entidad_next_next_row", lead(col("EntidadDetalle"), offset=2).over(windowSpec))
-    )
+CENTRAL_SCHEMA = ("year INT, func1 STRING, admin1 STRING, econ1 STRING, econ2 STRING, econ3 STRING, "
+                  "ApropiacionDefinitiva DOUBLE, Compromiso DOUBLE, Obligacion DOUBLE, Pago DOUBLE")
 
+# extract_expenditure_to_csv writes the PGN lines in Cuadro No. 7's columns and wording
+@dlt.expect_or_drop("year_not_null", "year IS NOT NULL")
 @dlt.expect_or_drop("econ1_not_null", "econ1 IS NOT NULL")
 @dlt.expect_or_drop("econ2_not_null", "econ2 IS NOT NULL")
 @dlt.expect_or_drop("econ3_not_null", "econ3 IS NOT NULL")
-@dlt.expect_or_drop("EntidadDetalle", "EntidadDetalle IS NOT NULL")
 @dlt.expect_or_drop("func1_not_null", "func1 IS NOT NULL")
 @dlt.expect_or_drop("admin1_not_null", "admin1 IS NOT NULL")
-@dlt.table(name='col_central_silver')
-def col_central_silver():
-    windowSpec = Window.partitionBy("year").orderBy('raw_row_id')
-    sparse_df = (dlt.read('col_central_bronze')
-        .withColumn('func1', when((col('entidad_next_next_row') == "Funcionamiento") & ~col('EntidadDetalle').rlike("^\d"), col('EntidadDetalle')))
-        .withColumn('admin1', when(col('entidad_next_row') == "Funcionamiento", col('EntidadDetalle')))
-        .withColumn(
-            "econ1",
-            when(substring('EntidadDetalle', 3, 1) == '-', "Funcionamiento")
-            .when(substring('EntidadDetalle', 5, 1) == '-', "Inversion"))
-        .withColumn(
-            "econ3",
-            when(col("econ1").isNotNull(), col("EntidadDetalle")))
-        .withColumn(
-            "econ3_next_row",
-            lead(col("econ3")).over(windowSpec))
-        .withColumn(
-            "econ2_tmp",
-            when(col("econ3").isNull() & col("econ3_next_row").isNotNull(), col("EntidadDetalle"))
-        )
-        .withColumn(
-            "econ2",
-            when(col("econ2_tmp") == 'Adquisiciones de Bienes y Servicios', 'Adquisición de Bienes y Servicios')
-            .otherwise(col("econ2_tmp"))
-        )
-    )
-    
-    return (sparse_df
-        .withColumn("func1", last(col("func1"), ignorenulls=True).over(windowSpec))
-        .withColumn("admin1", last(col("admin1"), ignorenulls=True).over(windowSpec))
-        .withColumn("econ2", last(col("econ2"), ignorenulls=True).over(windowSpec))
-    )
-
 @dlt.table(name='col_central_gold')
 def col_central_gold():
-    return (dlt.read('col_central_silver')
-        .select('year', 'func1', 'admin1', 'econ1', 'econ2', 'econ3',
-                'ApropiacionDefinitiva', 'Compromiso', 'Obligacion', 'Pago')
-    )
+    return (spark.read
+      .format("csv")
+      .options(**CSV_READ_OPTIONS)
+      .schema(CENTRAL_SCHEMA)
+      .load(f'{COUNTRY_MICRODATA_DIR}/central_gastos_*.csv'))
 
 # TODO: add central quality checks – idea: against official summary items
 
@@ -434,6 +403,8 @@ def col_central_gold():
 @dlt.table(name=f'col_central_boost_silver_from_raw')
 def col_central_boost_silver_from_raw():
   return (dlt.read('col_central_gold')
+    # The PGN's sector names have no accents; compare without them
+    .withColumn('func1_key', translate(upper(col('func1')), 'ÁÉÍÓÚÜÑ', 'AEIOUUN'))
     .filter(~(lower(col('econ2')) == "adquisición de activos financieros"))
     .filter(~col('econ3').startswith('03-03-05-001') & ~col('econ3').startswith('03-03-05-002'))
     .withColumn('pension',
@@ -444,7 +415,7 @@ def col_central_boost_silver_from_raw():
     )
     .withColumn('func_sub',
       when(
-        col("func1").isin("RAMA JUDICIAL", "JUSTICIA Y DEL DERECHO") , "Judiciary"
+        col("func1_key").isin("RAMA JUDICIAL", "JUSTICIA Y DEL DERECHO") , "Judiciary"
       ).when(
         (col("admin1").startswith("151100") |
          col("admin1").startswith("151201") |
@@ -457,34 +428,34 @@ def col_central_boost_silver_from_raw():
       when(
         col("func_sub").isin("Judiciary", "Public Safety") , "Public order and safety"
       ).when(
-        col("func1") == "DEFENSA Y POLICÍA", "Defence" # important for this to be after "Public order and safety" to exclude those line items
+        col("func1_key") == "DEFENSA Y POLICIA", "Defence" # important for this to be after "Public order and safety" to exclude those line items
       ).when(
-        col("func1").isin(
+        col("func1_key").isin(
           "AGRICULTURA Y DESARROLLO RURAL", 
           "TRANSPORTE",
-          "MINAS Y ENERGÍA",
-          "TECNOLOGÍAS DE LA INFORMACIÓN Y LAS COMUNICACIONES",
+          "MINAS Y ENERGIA",
+          "TECNOLOGIAS DE LA INFORMACION Y LAS COMUNICACIONES",
           "COMERCIO, INDUSTRIA Y TURISMO",
-          "EMPLEO PÚBLICO",
+          "EMPLEO PUBLICO",
         ), "Economic affairs"
       ).when(
-        col("func1") == "AMBIENTE Y DESARROLLO SOSTENIBLE", "Environmental protection"
+        col("func1_key") == "AMBIENTE Y DESARROLLO SOSTENIBLE", "Environmental protection"
       ).when(
-        col("func1") == "VIVIENDA, CIUDAD Y TERRITORIO", "Housing and community amenities"
+        col("func1_key") == "VIVIENDA, CIUDAD Y TERRITORIO", "Housing and community amenities"
       ).when(
         (col("admin1").startswith("1912") |
          col("admin1").startswith("1913") |
          col("admin1").startswith("1914")), "Social protection" 
          # In excel there is overlap between SP & health, it's removed here
       ).when(
-        col("func1") == "SALUD Y PROTECCIÓN SOCIAL", "Health" # important for this to be after Social protection
+        col("func1_key") == "SALUD Y PROTECCION SOCIAL", "Health" # important for this to be after Social protection
       ).when(
-        col("func1").isin(
+        col("func1_key").isin(
           "CULTURA", 
-          "DEPORTE Y RECREACIÓN"
+          "DEPORTE Y RECREACION"
         ), "Recreation, culture and religion"
       ).when(
-        col("func1") == "EDUCACIÓN", "Education"
+        col("func1_key") == "EDUCACION", "Education"
       ).otherwise(
         lit("General public services")
       )

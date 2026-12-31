@@ -22,59 +22,13 @@ def normalize(cell):
 
 # COMMAND ----------
 
-# Central data extraction
-HEADER = ["EntidadDetalle", "ApropiacionDefinitiva", "Compromiso", "Obligacion", "Pago"]
-central_files = glob(f'{RAW_INPUT_DIR}/{COUNTRY}/central/egresos/*Presupuesto General de la Naci*n detalle*.xlsx')
-for f in central_files:
-    num_sheets = len(pd.ExcelFile(f).sheet_names)
-    sheet_name = 0 if num_sheets == 1 else 'Cuadro No. 7'
-    df = pd.read_excel(f, sheet_name=sheet_name, header=None)
-
-    # Search year, starting row & column index
-    row_index = None
-    col_index = None
-    year = None
-    year_pattern = r'Acumulada a diciembre (?:de )?(\d{4})' # 2025 dropped the "de"
-    for i, row in df.iterrows():
-        for j, value in enumerate(row):
-            if type(value) == str:
-                year_matched = re.match(year_pattern, value, re.IGNORECASE)
-                if year_matched:
-                    year = int(year_matched.group(1))
-                elif value == 'TOTAL':
-                    row_index = i
-                    col_index = j
-                    break
-        if row_index is not None:
-            break
-    
-    assert year is not None, f'Failed to parse year out of central execution file {f}'
-
-    skiprows = row_index-1
-    usecols = range(col_index, col_index+5)
-    df = pd.read_excel(f, sheet_name=sheet_name, skiprows=skiprows, usecols=usecols, names=HEADER)
-    df['year'] = year
-    df.index.name = 'raw_row_id'
-    print(year, row_index, col_index, df.shape)
-
-    if year == 2019:
-        # Source typo: the first SALARIO line item under Ministerio de Agricultura is labelled as an entity
-        typo = (df.EntidadDetalle == '320102 Unidad de Parques Nacionales') & (df.EntidadDetalle.shift() == 'Gastos de Personal')
-        assert typo.sum() == 1, f'Expected exactly 1 mislabelled 2019 SALARIO row, found {typo.sum()}'
-        df.loc[typo, 'EntidadDetalle'] = '01-01-01-- SALARIO'
-
-    assert df.shape[0] > 4000, f'Expected more than 4000 rows of line items but got {df.shape[0]} from {f}'
-    assert df.shape[1] == 6, f'Expected 6 columns but got {df.shape[1]}: {df.columns} from {f}'
-
-    outfile = f'{microdata_csv_dir}/central_execution_{year}.csv'
-    df.to_csv(outfile)
-
-# COMMAND ----------
-
 # Subnational data extraction
 
 earlier_filenames = glob(f'{RAW_INPUT_DIR}/{COUNTRY}/subnational/gastos/*_FUT_*.xlsx')
-recent_filenames = glob(f'{RAW_INPUT_DIR}/{COUNTRY}/subnational/gastos/*_EJECUCION_*.xlsx')
+# 2023 onward comes from the datos.gov.co snapshots (extract_expenditure_to_csv)
+SUBNATIONAL_WORKBOOK_LAST_YEAR = 2022
+recent_filenames = [f for f in glob(f'{RAW_INPUT_DIR}/{COUNTRY}/subnational/gastos/*_EJECUCION_*.xlsx')
+                    if int(Path(f).stem.split('_')[0]) <= SUBNATIONAL_WORKBOOK_LAST_YEAR]
 
 EJECUCION_REQUIRED_COLS = [
     'codigofut', 'nombreentidad', # geo/entity code & name
@@ -148,6 +102,10 @@ for filename in earlier_filenames + recent_filenames:
 # Copy all auxiliary files into csv folder for DLT consumption
 dbutils.fs.cp(f'{RAW_INPUT_DIR}/{COUNTRY}/auxiliary'.replace('/dbfs', ''),       
               microdata_csv_dir.replace('/dbfs', ''), recurse=True)
+
+# COMMAND ----------
+
+# MAGIC %run ./extract_expenditure_to_csv
 
 # COMMAND ----------
 
