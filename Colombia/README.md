@@ -69,8 +69,8 @@ Saved in OneDrive > Colombia public > Data from authorities > subnational > ingr
 - **National debt service is General public services.** The Cuadro No. 7 parser put the
   *Servicio de la Deuda Pública Nacional* block under the entity listed above it (191402 *Fondo
   Pasivo Social de Ferrocarriles – Pensiones*), whose code maps to Social protection. That moved
-  44–102 tn COP a year (2019–2025) of debt service into Social protection. The PGN gives the debt its own
-  entity (140100). The economic classification (*Interest on debt*) didn't change.
+  44–102 tn COP a year (2019–2025) of debt service into Social protection. The PGN gives the
+  debt its own entity (140100). The economic classification (*Interest on debt*) didn't change.
 - **The PGN reports entities under their current sector and code.** Entities that moved, e.g.
   Ministerio de Ciencia (410600 → 460200) and INSOR and INCI (Education → the equality sector),
   appear under the new sector in every year, about 0.02 tn COP of Education in 2019–2021.
