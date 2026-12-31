@@ -25,18 +25,7 @@ def normalize(cell):
 # Subnational data extraction
 
 earlier_filenames = glob(f'{RAW_INPUT_DIR}/{COUNTRY}/subnational/gastos/*_FUT_*.xlsx')
-# 2023 onward comes from the datos.gov.co snapshots (extract_expenditure_to_csv)
-SUBNATIONAL_WORKBOOK_LAST_YEAR = 2022
-recent_filenames = [f for f in glob(f'{RAW_INPUT_DIR}/{COUNTRY}/subnational/gastos/*_EJECUCION_*.xlsx')
-                    if int(Path(f).stem.split('_')[0]) <= SUBNATIONAL_WORKBOOK_LAST_YEAR]
-
-EJECUCION_REQUIRED_COLS = [
-    'codigofut', 'nombreentidad', # geo/entity code & name
-    'concepto_cod', 'nombreconcepto', # budget code
-    'seccionpresupuestal', 'nombreseccion', # budget section
-    'vigenciagasto', # validity? needed for partitioning/grouping before ordering by budget code
-    'compromisos', 'obligaciones', 'pagos' # numbers
-]
+# CUIPO years (2021+) are read by extract_expenditure_to_csv
 
 def read_subnat_excel_with_header_detection(file_path):
     df = pd.read_excel(file_path, sheet_name=0, header=None)
@@ -53,7 +42,7 @@ def read_subnat_excel_with_header_detection(file_path):
     
     return pd.read_excel(file_path, sheet_name=0, header=header_row_index)
 
-for filename in earlier_filenames + recent_filenames:
+for filename in earlier_filenames:
     filename_stem = Path(filename).stem
     file_year = int(filename_stem.split('_')[0])
     outfile = f'{microdata_csv_dir}/subnational_gastos_{filename_stem}.csv'
@@ -67,31 +56,12 @@ for filename in earlier_filenames + recent_filenames:
 
     print(filename_stem, df.shape)
     min_num_rows_subnat_earlier = 200000
-    min_num_rows_subnat_recent = 650000
     if 'GastosFuncionamiento' in filename:
         assert len(df.columns) == 17
         assert df.shape[0] >= min_num_rows_subnat_earlier, f'Expect to find at least {min_num_rows_subnat_earlier}, but found {df.shape[0]} row'
     elif 'GastosInversion' in filename:
         assert len(df.columns) == 15
         assert df.shape[0] >= min_num_rows_subnat_earlier, f'Expect to find at least {min_num_rows_subnat_earlier}, but found {df.shape[0]} row'
-    elif 'EJECUCION' in filename:
-        # Special handling for year 2024: needs to be before other renames
-        if file_year == 2024:
-            df = df.rename(columns={'seccionpresupuestal': 'nombreseccion'})
-        df = df.rename(columns={
-            'nombreseccionpresupuestal': 'nombreseccion',
-            'codigoseccionpresupuestal': 'seccionpresupuestal',
-            'codigoconcepto': 'concepto_cod',
-            'concepto': 'nombreconcepto',
-            'entidad': 'nombreentidad',
-            'codigovigenciadelgasto': 'vigenciagasto',
-        })
-        for col_name in EJECUCION_REQUIRED_COLS:
-            assert col_name in df.columns, f'Expect column named {col_name} to exist in {df.columns} in {filename_stem}'
-        assert df.shape[0] >= min_num_rows_subnat_recent, f'Expect to find at least {min_num_rows_subnat_recent}, but found {df.shape[0]} row'
-        df = df[EJECUCION_REQUIRED_COLS]
-        # trim leading and trailing whitespaces from text columns
-        df = df.apply(lambda x: x.str.strip() if x.dtype == 'object' else x)
 
     df.index.name = 'raw_row_id'
     df['year'] = file_year

@@ -1,9 +1,8 @@
 # Databricks notebook source
 import dlt
-from pyspark.sql.functions import substring, col, lit, when, element_at,\
-  split, length, lead, expr, trim, lpad, concat, concat_ws,\
+from pyspark.sql.functions import col, lit, when, element_at,\
+  split, expr, trim, concat_ws,\
   coalesce, size, count, sum, lower
-from pyspark.sql.window import Window
 from pyspark.sql.types import IntegerType
 
 TOP_DIR = "/Volumes/prd_mega/sboost4/vboost4"
@@ -28,173 +27,33 @@ def entity_overrides():
 
 ## Subnational: 2021 onwards ##
 
+SUBNAT_CUIPO_SCHEMA = ("year INT, codigofut STRING, entity_name STRING, concept_code STRING, "
+                       "econ1 STRING, econ2 STRING, econ3 STRING, econ4 STRING, econ5 STRING, "
+                       "func1 STRING, func STRING, econ STRING, compromisos DOUBLE, obligaciones DOUBLE, pagos DOUBLE")
+
+# extract_expenditure_to_csv picks the CUIPO line items and maps them to BOOST func/econ
 @dlt.expect_or_drop("year_not_null", "year IS NOT NULL")
-@dlt.table(name=f'col_subnat_recent_bronze')
-def col_subnat_recent_bronze():
-    windowSpec = Window.partitionBy("year", "codigofut", "seccionpresupuestal", "vigenciagasto").orderBy('concepto_cod')
+@dlt.table(name='col_subnat_recent_silver')
+def col_subnat_recent_silver():
+    adm_lookup = spark.table('indicator_intermediate.col_subnational_adm2_adm1_lookup')
     return (spark.read
       .format("csv")
       .options(**CSV_READ_OPTIONS)
-      .option("inferSchema", "true")
-      .load(f'{COUNTRY_MICRODATA_DIR}/subnational_gastos_*_EJECUCION_DE_GASTOS.csv')
-      .withColumn( # Add a new column that references the next row's value
-        "concepto_cod_next_row", lead(col("concepto_cod")).over(windowSpec))
-    )
-
-@dlt.table(name='col_subnat_econ1')
-def col_subnat_econ1():
-    return (dlt.read('col_subnat_recent_bronze')
-      .filter(length(col("concepto_cod")) == 3)
-      .select(
-        "year",
-        col("concepto_cod").alias("concepto_cod_first3"),
-        col("nombreconcepto").alias("econ1")
-      )
-      .distinct()
-    )
-
-@dlt.table(name='col_subnat_econ2')
-def col_subnat_econ2():
-    return (dlt.read('col_subnat_recent_bronze')
-      .filter(length(col("concepto_cod")) == 5)
-      .select(
-        "year",
-        col("concepto_cod").alias("concepto_cod_first5"),
-        col("nombreconcepto").alias("econ2")
-      )
-      .distinct()
-    )
-
-@dlt.table(name='col_subnat_econ3')
-def col_subnat_econ3():
-    return (dlt.read('col_subnat_recent_bronze')
-      .filter(length(col("concepto_cod")) == 8)
-      .select(
-        "year",
-        col("concepto_cod").alias("concepto_cod_first8"),
-        col("nombreconcepto").alias("econ3")
-      )
-      .distinct()
-    )
-
-@dlt.table(name='col_subnat_econ4')
-def col_subnat_econ4():
-    return (dlt.read('col_subnat_recent_bronze')
-      .filter(length(col("concepto_cod")) == 11)
-      .select(
-        "year",
-        col("concepto_cod").alias("concepto_cod_first11"),
-        col("nombreconcepto").alias("econ4")
-      )
-      .distinct()
-    )
-
-@dlt.table(name='col_subnat_econ5')
-def col_subnat_econ5():
-    return (dlt.read('col_subnat_recent_bronze')
-      .filter(length(col("concepto_cod")) == 15)
-      .select(
-        "year",
-        col("concepto_cod").alias("concepto_cod_first15"),
-        col("nombreconcepto").alias("econ5")
-      )
-      .distinct()
-    )
-
-@dlt.expect_or_drop("concepto_cod_not_null", "concepto_cod IS NOT NULL")
-@dlt.expect_or_drop("econ1_not_null", "econ1 IS NOT NULL")
-@dlt.expect_or_drop("econ2_not_null", "econ2 IS NOT NULL")
-@dlt.expect_or_drop("econ3_not_null", "econ3 IS NOT NULL")
-@dlt.table(name='col_subnat_recent_silver')
-def col_subnat_recent_silver():
-    # Add econ1 to econ5
-    with_econ = (dlt.read('col_subnat_recent_bronze')
-      .select('*',
-        substring('concepto_cod', 1, 3).alias("concepto_cod_first3"),
-        substring('concepto_cod', 1, 5).alias("concepto_cod_first5"),
-        substring('concepto_cod', 1, 8).alias("concepto_cod_first8"),
-        substring('concepto_cod', 1, 11).alias("concepto_cod_first11"),
-        substring('concepto_cod', 1, 15).alias("concepto_cod_first15"),
-      )
-      .join(dlt.read('col_subnat_econ1'), on=["year", "concepto_cod_first3"], how="left")
-      .join(dlt.read('col_subnat_econ2'), on=["year", "concepto_cod_first5"], how="left")
-      .join(dlt.read('col_subnat_econ3'), on=["year", "concepto_cod_first8"], how="left")
-      .join(dlt.read('col_subnat_econ4'), on=["year", "concepto_cod_first11"], how="left")
-      .join(dlt.read('col_subnat_econ5'), on=["year", "concepto_cod_first15"], how="left")
-      .select('*',
-        concat(col("concepto_cod_first3"), lit(' '), col("econ1")).alias("econ1_w_code"),
-        concat(col("concepto_cod_first5"), lit(' '), col("econ2")).alias("econ2_w_code"),
-        concat(col("concepto_cod_first8"), lit(' '), col("econ3")).alias("econ3_w_code"),
-        concat(col("concepto_cod_first11"), lit(' '), col("econ4")).alias("econ4_w_code"),
-        concat(col("concepto_cod_first15"), lit(' '), col("econ5")).alias("econ5_w_code"),
-      )
-    )
-
-    # Add adm1 and adm2 name columns
-    adm_lookup = spark.table('indicator_intermediate.col_subnational_adm2_adm1_lookup')
-    with_geo = (with_econ
+      .schema(SUBNAT_CUIPO_SCHEMA)
+      .load(f'{COUNTRY_MICRODATA_DIR}/subnational_gastos_cuipo_*.csv')
       .withColumn(
         "nso_code_padded", expr("substring(codigofut, length(codigofut)-4, 5)").cast('integer'))
       .withColumn(
-        "nso_code", 
+        "nso_code",
         when(col("nso_code_padded")%1000 == 0, col("nso_code_padded")/1000)
         .otherwise(col("nso_code_padded"))
         .cast('integer'))
       .join(adm_lookup, on=["nso_code"], how="left")
       # Municipalities whose FUT code doesn't end in their DANE code (or that the lookup predates)
-      .join(entity_overrides(), on=col("codigofut").cast('string') == col("override_codigo_fut"), how="left")
+      .join(entity_overrides(), on=col("codigofut") == col("override_codigo_fut"), how="left")
       .withColumn("adm1_name", coalesce(col("override_adm1_name"), col("adm1_name")))
       .withColumn("adm2_name", coalesce(col("override_adm2_name"), col("adm2_name")))
       .drop("override_codigo_fut", "override_adm1_name", "override_adm2_name")
-    )
-
-    # Interpolate missing Pagos values
-    with_pagos_interpolated = (with_geo
-      .withColumn(
-        'pagos_interpolated',
-        when(col("obligaciones").isNotNull() & col("pagos").isNull(), col("obligaciones"))
-        .otherwise(col("pagos"))
-      )
-    )
-
-    with_admin0 = (with_pagos_interpolated
-      .withColumn('nombreentidad_lower', lower(col('nombreentidad')))
-      .withColumn(
-        'admin0',
-        when(col('year') == 2021, # Special handling for 2021 subnational
-          when(col('nombreentidad_lower').contains("hospital"), 'Hospital')
-          .when(col('nombreentidad_lower').contains("universidad"), 'Universidad')
-          .when(col('nombreentidad_lower').contains("departament"), 'Departamento')
-          .when(col('codigofut').startswith('21') & (~col('nombreentidad_lower').contains("corporaci")), 'Municipalidad')
-          .otherwise(lit('Other')))
-        .otherwise("Regional")
-      )
-    )
-
-    # Add func1 column
-    with_func = (with_admin0.withColumn(
-      'entitad_cod', lpad(col('seccionpresupuestal').cast('int'), 2, '0')
-    ).withColumn(
-      'func1',
-      when((col('entitad_cod').isin(['02', '21']) | (col('admin0') == 'Hospital')), "Health")
-      .when(col('entitad_cod') == '24', "Pensions")
-      .when(col('entitad_cod') == '22', "Education")
-      .otherwise("General public services")
-    ))
-
-    # Add a flag to indicate if a row is a line item or aggregate entry
-    return (with_func
-      .withColumn(
-        "overlap_next_row_all_but_last_4", expr("substring(concepto_cod_next_row, 1, length(concepto_cod_next_row) - 4) = concepto_cod"))
-      .withColumn(
-        "overlap_next_row_all_but_last_3", expr("substring(concepto_cod_next_row, 1, length(concepto_cod_next_row) - 3) = concepto_cod"))
-      .withColumn( 
-        "is_line_item",
-        when(length(col("concepto_cod")) < 4, False)
-        .when((length(col("concepto_cod_next_row")) == 15) & col("overlap_next_row_all_but_last_4"), False)
-        .when(col("overlap_next_row_all_but_last_3"), False)
-        .otherwise(True) #TODO check with Massimo: 2021 further filters by vigenciagasto = 1, while 2022 doesn't have this restriction
-      )
     )
 
 # COMMAND ----------
@@ -330,24 +189,40 @@ def col_subnat_2020_and_prior_silver():
 def col_subnat_gold():
   return (dlt.read('col_subnat_2020_and_prior_silver')
     .withColumn('econ5', lit(None))
+    .withColumn("func",
+        when(col("func1") == "Pensions", lit("Social protection"))
+        .otherwise(col("func1"))
+    )
+    .withColumn("econ",
+        when(
+            (col("econ2") == 'GASTOS DE PERSONAL') | col('econ2').startswith('SERVICIOS PERSONALES'), 'Wage bill'
+        ).when(
+            col("econ2").isin('ADQUISICIÓN DE BIENES', 'ADQUISICIÓN DE SERVICIOS', 'ADQUISICION DE BIENES Y SERVICIOS'), 'Goods and services'
+        ).when(
+            col("econ2") == 'TRANSFERENCIAS DE CAPITAL', 'Capital expenditures'
+        ).when(
+            lower(col('econ2')).startswith("servicio de la deuda"), 'Interest on debt'
+        ).otherwise(
+            lit("Other expenses")
+        )
+    )
     .select("year",
             col("adm1_name").alias("admin1"),
             col("adm2_name").alias("admin2"),
-            "func1",
+            "func1", "func", "econ",
             "econ1", "econ2", "econ3", "econ4", "econ5",
             col("PresupuestoInicial").alias("compromisos"),
             col("PresupuestoDefinitivo").alias("obligaciones"),
             col("Pagos").alias("pagos"))
     .union(dlt.read('col_subnat_recent_silver')
-        .filter(col('is_line_item') & (col('vigenciagasto')==1) & ~(col('admin0')=='Other'))
         .select("year",
             col("adm1_name").alias("admin1"),
             col("adm2_name").alias("admin2"),
-            "func1",
+            "func1", "func", "econ",
             "econ1", "econ2", "econ3", "econ4", "econ5",
             "compromisos",
             "obligaciones",
-            col("pagos_interpolated").alias("pagos"))
+            "pagos")
     )
   )
 
@@ -401,25 +276,9 @@ def col_central_gold():
 
 @dlt.table(name=f'col_subnat_boost_silver_from_raw')
 def col_subnat_boost_silver_from_raw():
+    # FUT years (2019-2020); the CUIPO extract already leaves financial assets out
     return (dlt.read('col_subnat_gold')
         .filter(~(lower(col('econ2')) == "adquisición de activos financieros"))
-        .withColumn("func",
-            when(col("func1") == "Pensions", lit("Social protection"))
-            .otherwise(col("func1"))
-        )
-        .withColumn("econ",
-            when(
-                (col("econ2") == 'GASTOS DE PERSONAL') | col('econ2').startswith('SERVICIOS PERSONALES'), 'Wage bill'
-            ).when(
-                col("econ2").isin('ADQUISICIÓN DE BIENES', 'ADQUISICIÓN DE SERVICIOS', 'ADQUISICION DE BIENES Y SERVICIOS'), 'Goods and services'
-            ).when(
-                col("econ2") == 'TRANSFERENCIAS DE CAPITAL', 'Capital expenditures'
-            ).when(
-                lower(col('econ2')).startswith("servicio de la deuda"), 'Interest on debt'
-            ).otherwise(
-                lit("Other expenses")
-            )
-        )
     )
 
 # COMMAND ----------

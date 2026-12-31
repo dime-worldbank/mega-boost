@@ -53,7 +53,9 @@ SECTOR_FUNCS_BEFORE_SOCIAL_PROTECTION = {'Defence', 'Economic affairs', 'Environ
 CENTRAL_COLUMNS = ['year', 'sector', 'admin2', 'concept_code', 'concept_name', 'func', 'func_sub', 'econ', 'econ_sub',
                    'approved', 'commitments', 'obligations', 'executed']
 
-# transform_load_raw_dlt.py reads subnational 2021+ in the CUIPO workbooks' column names
+# Subnational CUIPO years: workbooks for 2021-2022, datos.gov.co snapshots from 2023
+CUIPO_FIRST_YEAR, SUBNATIONAL_DATOS_FIRST_YEAR = 2021, 2023
+# Both sources are read into the workbook extract's column names
 SUBNATIONAL_COLUMNS = {
     'codigo_entidad': 'codigofut', 'nombre_entidad': 'nombreentidad',
     'cuenta': 'concepto_cod', 'nombre_cuenta': 'nombreconcepto',
@@ -61,6 +63,18 @@ SUBNATIONAL_COLUMNS = {
     'cod_vigencia_del_gasto': 'vigenciagasto',
     'compromisos': 'compromisos', 'obligaciones': 'obligaciones', 'pagos': 'pagos',
 }
+# Workbook headers (normalized) that differ between the 2021 and 2022 layouts
+WORKBOOK_RENAMES = {
+    'nombreseccionpresupuestal': 'nombreseccion', 'codigoseccionpresupuestal': 'seccionpresupuestal',
+    'codigoconcepto': 'concepto_cod', 'concepto': 'nombreconcepto', 'entidad': 'nombreentidad',
+    'codigovigenciadelgasto': 'vigenciagasto',
+}
+PARTITION = ['codigofut', 'seccionpresupuestal', 'vigenciagasto']
+# econ1..econ5 are the names of a line's 3, 5, 8, 11 and 15-character code prefixes
+ECON_LEVELS = [3, 5, 8, 11, 15]
+CURRENT_YEAR_BUDGET = 1  # vigencia del gasto; 2 is reserves from earlier years
+SUBNATIONAL_COLUMNS_OUT = ['year', 'codigofut', 'entity_name', 'concept_code', 'econ1', 'econ2', 'econ3', 'econ4', 'econ5',
+                           'func1', 'func', 'econ', 'compromisos', 'obligaciones', 'pagos']
 
 
 def unaccent(s):
@@ -150,16 +164,113 @@ def read_pgn_expenditure(path):
     return out[CENTRAL_COLUMNS]
 
 
-def read_cuipo_expenditure(path, year):
-    df = pd.read_csv(path, dtype=str)[list(SUBNATIONAL_COLUMNS)].rename(columns=SUBNATIONAL_COLUMNS)
+def typed_cuipo(df, year):
+    df = df.copy()
+    df['codigofut'] = pd.to_numeric(df.codigofut).astype('Int64').astype(str)
     df['seccionpresupuestal'] = pd.to_numeric(df.seccionpresupuestal).astype('Int64')
     df['vigenciagasto'] = pd.to_numeric(df.vigenciagasto).astype('Int64')
     for measure in ['compromisos', 'obligaciones', 'pagos']:
         df[measure] = pd.to_numeric(df[measure])
-    df = df.apply(lambda x: x.str.strip() if x.dtype == 'object' else x)
-    df.index.name = 'raw_row_id'
+    for text in ['nombreentidad', 'concepto_cod', 'nombreconcepto', 'nombreseccion']:
+        df[text] = df[text].astype('string').str.strip()
     df['year'] = year
     return df
+
+
+def read_cuipo_snapshot(path, year):
+    return typed_cuipo(pd.read_csv(path, dtype=str)[list(SUBNATIONAL_COLUMNS)].rename(columns=SUBNATIONAL_COLUMNS), year)
+
+
+def header_key(cell):
+    return re.sub(r'[\s\W]', '', unaccent(cell)).lower() if isinstance(cell, str) else cell
+
+
+def read_cuipo_workbook(path, year):
+    head = pd.read_excel(path, sheet_name=0, header=None, nrows=40)
+    header_row = next((i for i, row in head.iterrows()
+                       if {'compromisos', 'pagos'} <= {header_key(v) for v in row}), None)
+    assert header_row is not None, f"{path}: no header row with 'compromisos' and 'pagos'"
+    df = pd.read_excel(path, sheet_name=0, header=header_row, dtype=str)
+    df.columns = [WORKBOOK_RENAMES.get(header_key(c), header_key(c)) for c in df.columns]
+    missing = set(SUBNATIONAL_COLUMNS.values()) - set(df.columns)
+    assert not missing, f'{path}: missing columns {sorted(missing)}'
+    return typed_cuipo(df[list(SUBNATIONAL_COLUMNS.values())], year)
+
+
+def is_line_item(code, next_code):
+    """A row is a line item unless the next code in its partition is its child."""
+    if len(code) < 4:
+        return False
+    n = next_code if isinstance(next_code, str) else ''
+    if len(n) == 15 and n[:len(n) - 4] == code:
+        return False
+    return not (len(n) >= 3 and n[:len(n) - 3] == code)
+
+
+def cuipo_entity_type(code, name):
+    name = name.lower() if isinstance(name, str) else ''
+    if 'hospital' in name:
+        return 'Hospital'
+    if 'universidad' in name:
+        return 'Universidad'
+    if 'departament' in name:
+        return 'Departamento'
+    if code.startswith('21') and 'corporaci' not in name:
+        return 'Municipalidad'
+    return None
+
+
+def cuipo_func1(seccion, entity_type):
+    section = f'{seccion:02d}' if pd.notna(seccion) else ''
+    if section in ('02', '21') or entity_type == 'Hospital':
+        return 'Health'
+    if section == '24':
+        return 'Pensions'
+    if section == '22':
+        return 'Education'
+    return 'General public services'
+
+
+def cuipo_econ(code):
+    """BOOST econ from the CUIPO concept code: 2.1 funcionamiento, 2.2 deuda, 2.3 inversión and 2.4
+    operación comercial (hospitals, 2021), then the object of expenditure. None for financial assets,
+    which aren't spending."""
+    if code.startswith('2.2.'):
+        return 'Interest on debt'
+    expense = code[4:5] if code[:4] in ('2.1.', '2.3.', '2.4.') else ''
+    return {'1': 'Wage bill', '2': 'Goods and services', '4': 'Capital expenditures', '6': None}.get(expense, 'Other expenses')
+
+
+def cuipo_line_items(raw, year):
+    """BOOST line items from every concept row a CUIPO source lists for a year."""
+    raw = raw[raw.concepto_cod.notna()]
+    names = {length: raw[raw.concepto_cod.str.len() == length].drop_duplicates('concepto_cod')
+                         .set_index('concepto_cod').nombreconcepto.to_dict()
+             for length in ECON_LEVELS}
+    df = raw.copy()
+    df['entity_type'] = [cuipo_entity_type(c, n) for c, n in zip(df.codigofut, df.nombreentidad)]
+    if year == 2021:
+        # 2021 lists every public entity reporting to CUIPO
+        df = df[df.entity_type.notna()]
+    df = df.sort_values(PARTITION + ['concepto_cod'], kind='stable', na_position='first')
+    df['next_code'] = df.groupby(PARTITION, dropna=False).concepto_cod.shift(-1)
+    df = df[[is_line_item(c, n) for c, n in zip(df.concepto_cod, df.next_code)]]
+    df = df[df.vigenciagasto == CURRENT_YEAR_BUDGET].copy()
+    for i, length in enumerate(ECON_LEVELS, start=1):
+        df[f'econ{i}'] = df.concepto_cod.str[:length].map(names[length])
+    df = df.dropna(subset=['econ1', 'econ2', 'econ3'])
+    df['econ'] = df.concepto_cod.map(cuipo_econ)
+    df = df[df.econ.notna()]
+    df['func1'] = [cuipo_func1(s, t if year == 2021 else None) for s, t in zip(df.seccionpresupuestal, df.entity_type)]
+    df['func'] = df.func1.replace({'Pensions': 'Social protection'})
+    df['pagos'] = df.pagos.where(~(df.obligaciones.notna() & df.pagos.isna()), df.obligaciones)
+    df = df.rename(columns={'nombreentidad': 'entity_name', 'concepto_cod': 'concept_code'})
+    return df[SUBNATIONAL_COLUMNS_OUT].reset_index(drop=True)
+
+
+def cuipo_workbooks(gastos_dir):
+    files = {int(Path(p).stem.split('_')[0]): p for p in sorted(glob(f'{gastos_dir}/*_EJECUCION_DE_GASTOS.xlsx'))}
+    return {y: p for y, p in files.items() if CUIPO_FIRST_YEAR <= y < SUBNATIONAL_DATOS_FIRST_YEAR}
 
 
 def snapshot_years(datos_dir, prefix):
@@ -181,8 +292,12 @@ if __name__ == '__main__':
         print(year, df.shape, path)
         df.to_csv(f'{microdata_csv_dir}/central_gastos_{year}.csv', index=False)
 
-    for year, path in snapshot_years(datos_dir, 'cuipo_gastos_ejecucion').items():
-        df = read_cuipo_expenditure(path, year)
+    sources = {year: (read_cuipo_workbook, path)
+               for year, path in cuipo_workbooks(f'{RAW_INPUT_DIR}/{COUNTRY}/subnational/gastos').items()}
+    sources.update({year: (read_cuipo_snapshot, path)
+                    for year, path in snapshot_years(datos_dir, 'cuipo_gastos_ejecucion').items()
+                    if year >= SUBNATIONAL_DATOS_FIRST_YEAR})
+    for year, (reader, path) in sorted(sources.items()):
+        df = cuipo_line_items(reader(path, year), year)
         print(year, df.shape, path)
-        # Same name as the workbook extract's output, so it replaces any earlier workbook-based file
-        df.to_csv(f'{microdata_csv_dir}/subnational_gastos_{year}_EJECUCION_DE_GASTOS.csv')
+        df.to_csv(f'{microdata_csv_dir}/subnational_gastos_cuipo_{year}.csv', index=False)

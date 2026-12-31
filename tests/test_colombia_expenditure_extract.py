@@ -6,7 +6,7 @@ import unittest
 
 import pandas as pd
 
-from helpers import REPO_ROOT, run_script
+from helpers import REPO_ROOT, run_script, write_workbook
 
 NB = "Colombia/extract_expenditure_to_csv.py"
 NB_DIR = os.path.join(REPO_ROOT, "Colombia")
@@ -14,6 +14,7 @@ TMP = os.path.join(REPO_ROOT, "tests", ".fixtures_tmp", "col_exp")
 INPUT_ROOT = os.path.join(TMP, "input")
 OUT_DIR = os.path.join(TMP, "out")
 DATOS_DIR = os.path.join(INPUT_ROOT, "Colombia", "datos_gov_co")
+GASTOS_DIR = os.path.join(INPUT_ROOT, "Colombia", "subnational", "gastos")
 
 # One PGN line per BOOST mapping rule: (case, sector, entity code, entity, tipo de gasto,
 # (detalle, nivel, cuarto, quinto), line name, expected (func, func_sub, econ, econ_sub)).
@@ -98,11 +99,113 @@ CUIPO_ROWS = [
      "compromisos": 10, "obligaciones": 9, "pagos": None},
 ]
 
+# CUIPO concept tree for the subnational tests
+CUIPO_NAMES = {
+    '2': 'GASTOS', '2.1': 'FUNCIONAMIENTO', '2.1.1': 'GASTOS DE PERSONAL', '2.1.1.01': 'PLANTA DE PERSONAL PERMANENTE',
+    '2.1.1.01.01': 'FACTORES CONSTITUTIVOS DE SALARIO', '2.1.1.01.01.001': 'FACTORES SALARIALES COMUNES',
+    '2.1.1.01.01.001.01': 'SUELDO BASICO',
+    '2.1.2': 'ADQUISICION DE BIENES Y SERVICIOS', '2.1.2.02': 'ADQUISICIONES DIFERENTES DE ACTIVOS',
+    '2.1.2.02.02': 'ADQUISICION DE SERVICIOS', '2.1.2.02.02.008': 'SERVICIOS PRESTADOS A LAS EMPRESAS Y SERVICIOS DE PRODUCCION',
+    '2.1.3': 'TRANSFERENCIAS CORRIENTES', '2.1.3.07': 'PRESTACIONES PARA CUBRIR RIESGOS SOCIALES',
+    '2.1.3.07.02': 'PRESTACIONES SOCIALES RELACIONADAS CON EL EMPLEO', '2.1.3.07.02.001': 'MESADAS PENSIONALES DE PENSIONES',
+    '2.1.4': 'TRANSFERENCIAS DE CAPITAL', '2.1.4.02': 'TRANSFERENCIAS DE CAPITAL NO CONDICIONADAS',
+    '2.1.4.02.05': 'A OTRAS ENTIDADES', '2.1.4.02.05.003': 'A EMPRESAS PUBLICAS',
+    '2.1.6': 'ADQUISICION DE ACTIVOS FINANCIEROS', '2.1.6.02': 'ADQUISICION DE OTROS ACTIVOS FINANCIEROS',
+    '2.1.6.02.03': 'APORTES DE CAPITAL',
+    '2.1.7': 'DISMINUCION DE PASIVOS',
+    '2.2': 'SERVICIO DE LA DEUDA PUBLICA', '2.2.2': 'SERVICIO DE LA DEUDA PUBLICA INTERNA', '2.2.2.01': 'PRINCIPAL',
+    '2.2.2.01.02': 'PRESTAMOS', '2.2.2.01.02.002': 'ENTIDADES FINANCIERAS',
+    '2.3': 'INVERSION', '2.3.1': 'GASTOS DE PERSONAL', '2.3.1.01': 'PLANTA DE PERSONAL PERMANENTE',
+    '2.3.1.01.02': 'CONTRIBUCIONES INHERENTES A LA NOMINA', '2.3.1.01.02.003': 'APORTES DE CESANTIAS',
+    '2.3.2': 'ADQUISICION DE BIENES Y SERVICIOS', '2.3.2.02': 'ADQUISICIONES DIFERENTES DE ACTIVOS',
+    '2.3.2.02.02': 'ADQUISICION DE SERVICIOS', '2.3.2.02.02.008': 'SERVICIOS PRESTADOS A LAS EMPRESAS Y SERVICIOS DE PRODUCCION',
+    '2.4': 'GASTOS DE OPERACION COMERCIAL', '2.4.1': 'GASTOS DE PERSONAL', '2.4.1.01': 'PLANTA DE PERSONAL PERMANENTE',
+    '2.4.1.01.01': 'FACTORES CONSTITUTIVOS DE SALARIO', '2.4.1.01.01.001': 'FACTORES SALARIALES COMUNES',
+}
+FULL_TREE = [c for c in CUIPO_NAMES if not c.startswith('2.4')]
+SALARY_BRANCH = ['2', '2.1', '2.1.1', '2.1.1.01', '2.1.1.01.01', '2.1.1.01.01.001', '2.1.1.01.01.001.01']
+# 2.4 operación comercial, used by hospitals in 2021
+COMMERCIAL_SALARY_BRANCH = ['2', '2.4', '2.4.1', '2.4.1.01', '2.4.1.01.01', '2.4.1.01.01.001']
+# (year, codigofut, entity, sección presupuestal, concept codes); line i of entity e has compromisos 1000*(e+1)+i+0.5
+CUIPO_ENTITIES = [
+    (2024, '110505000', 'Departamento de Antioquia', 16, FULL_TREE),
+    (2024, '211105001', 'Medellín', 22, SALARY_BRANCH),
+    (2024, '212505001', 'Bello', 2, SALARY_BRANCH),
+    (2024, '213705001', 'Envigado', 21, SALARY_BRANCH),
+    (2024, '214105001', 'Itagüí', 24, SALARY_BRANCH),
+    (2021, '110505000', 'Departamento de Antioquia', 16, SALARY_BRANCH),
+    (2021, '216605266', 'MUNICIPIO DE ENVIGADO', 16, SALARY_BRANCH),
+    (2021, '923271111', 'E.S.E. HOSPITAL SAN JUAN DE DIOS', 16, SALARY_BRANCH),
+    (2021, '891180084', 'UNIVERSIDAD SURCOLOMBIANA', 16, SALARY_BRANCH),
+    (2021, '217605000', 'CORPORACION AUTONOMA REGIONAL DEL VALLE', 16, SALARY_BRANCH),
+    (2021, '899999115', 'EMPRESA DE ENERGIA', 16, SALARY_BRANCH),
+    (2021, '923272222', 'E.S.E. HOSPITAL SAN SEBASTIAN', 16, COMMERCIAL_SALARY_BRANCH),
+]
+
+# Expected BOOST line items by compromisos - 0.5: (func1, func, econ). Taken from the previous DLT
+# path run on the same rows, except that financial assets (2.1.6, line 1021) are now left out:
+# the DLT only dropped them when the name carried an accent, which CUIPO's names don't.
+CUIPO_EXPECTED = {
+    1006: ("General public services", "General public services", "Wage bill"),
+    1010: ("General public services", "General public services", "Goods and services"),
+    1014: ("General public services", "General public services", "Other expenses"),
+    1018: ("General public services", "General public services", "Capital expenditures"),
+    1027: ("General public services", "General public services", "Interest on debt"),
+    1032: ("General public services", "General public services", "Wage bill"),
+    1036: ("General public services", "General public services", "Goods and services"),
+    2006: ("Education", "Education", "Wage bill"),
+    3006: ("Health", "Health", "Wage bill"),
+    4006: ("Health", "Health", "Wage bill"),
+    5006: ("Pensions", "Social protection", "Wage bill"),
+    6006: ("General public services", "General public services", "Wage bill"),
+    7006: ("General public services", "General public services", "Wage bill"),
+    8006: ("Health", "Health", "Wage bill"),
+    9006: ("General public services", "General public services", "Wage bill"),
+    12005: ("Health", "Health", "Wage bill"),
+}
+
+
+def cuipo_rows(year):
+    """CUIPO_ENTITIES' concept rows for one year, plus a reserves (vigencia 2) row for 2024."""
+    rows = []
+    for e, (y, code, entity, seccion, codes) in enumerate(CUIPO_ENTITIES):
+        if y != year:
+            continue
+        for i, c in enumerate(codes):
+            amount = 1000 * (e + 1) + i
+            rows.append({"codigo": code, "entity": entity, "concept": c, "name": CUIPO_NAMES[c], "seccion": seccion,
+                         "vigencia": 1, "compromisos": amount + 0.5, "obligaciones": amount + 0.25,
+                         "pagos": None if c == "2.1.2.02.02.008" else amount})
+    if year == 2024:
+        rows.append({"codigo": "110505000", "entity": "Departamento de Antioquia", "concept": "2.1.1.01.01.001.01",
+                     "name": CUIPO_NAMES["2.1.1.01.01.001.01"], "seccion": 16, "vigencia": 2,
+                     "compromisos": 99999.5, "obligaciones": 99999.25, "pagos": 99999})
+    return rows
+
+
+def cuipo_snapshot(year):
+    """cuipo_gastos_ejecucion_{year}.csv as download_datos_gov_co.py writes it."""
+    return pd.DataFrame([{"codigo_entidad": r["codigo"], "nombre_entidad": r["entity"], "cuenta": r["concept"],
+                          "nombre_cuenta": r["name"], "cod_seccion_presupuestal": f'{r["seccion"]}.0',
+                          "nom_seccion_presupuestal": "SECCION", "cod_vigencia_del_gasto": str(r["vigencia"]),
+                          "compromisos": r["compromisos"], "obligaciones": r["obligaciones"], "pagos": r["pagos"]}
+                         for r in cuipo_rows(year)])
+
+
+def cuipo_workbook(year):
+    """{year}_EJECUCION_DE_GASTOS.xlsx in the 2021 layout: a title row above the header."""
+    header = ["Codigo FUT", "Entidad", "Codigo Concepto", "Concepto", "Codigo Seccion Presupuestal",
+              "Nombre Seccion Presupuestal", "Codigo Vigencia del Gasto", "Compromisos", "Obligaciones", "Pagos"]
+    return {"Hoja1": [["EJECUCION DE GASTOS"], header, *[
+        [r["codigo"], r["entity"], r["concept"], r["name"], r["seccion"], "SECCION", r["vigencia"],
+         r["compromisos"], r["obligaciones"], r["pagos"]] for r in cuipo_rows(year)]]}
+
 
 class ColombiaExpenditureExtractTest(unittest.TestCase):
     def setUp(self):
         shutil.rmtree(TMP, ignore_errors=True)
         os.makedirs(DATOS_DIR)
+        os.makedirs(GASTOS_DIR)
 
     def run_nb(self):
         return run_script(NB, env={"RAW_INPUT_DIR": INPUT_ROOT, "OUTPUT_DIR": OUT_DIR}, cwd=NB_DIR)
@@ -148,20 +251,51 @@ class ColombiaExpenditureExtractTest(unittest.TestCase):
             self.run_nb()
         self.assertIn("Unmapped central expense type/detail in 2024: [('A', '99')]", str(ctx.exception))
 
-    def test_cuipo_snapshot_in_workbook_columns(self):
-        pd.DataFrame(CUIPO_ROWS).to_csv(os.path.join(DATOS_DIR, "cuipo_gastos_ejecucion_2024.csv"), index=False)
-        self.run_nb()
-        df = pd.read_csv(os.path.join(OUT_DIR, "subnational_gastos_2024_EJECUCION_DE_GASTOS.csv"),
-                         dtype={"codigofut": str, "concepto_cod": str})
-        self.assertEqual(df.columns.tolist(), ["raw_row_id", "codigofut", "nombreentidad", "concepto_cod", "nombreconcepto",
-                                               "seccionpresupuestal", "nombreseccion", "vigenciagasto",
-                                               "compromisos", "obligaciones", "pagos", "year"])
-        self.assertEqual(df.seccionpresupuestal.tolist(), [16, 16])
-        self.assertEqual(df.codigofut.tolist(), ["110505000", "923271490"])
-        self.assertEqual(df.nombreconcepto.tolist(), ["GASTOS", "PLANTA DE PERSONAL"])
-        self.assertTrue(pd.isna(df.pagos.iloc[1]))  # the DLT fills missing pagos from obligaciones
-        self.assertEqual(df.year.unique().tolist(), [2024])
+    def subnational(self, year):
+        return pd.read_csv(os.path.join(OUT_DIR, f"subnational_gastos_cuipo_{year}.csv"),
+                           dtype={"codigofut": str, "concept_code": str})
 
+    def assert_boost_line_items(self, df, year):
+        expected = {k: v for k, v in CUIPO_EXPECTED.items()
+                    if CUIPO_ENTITIES[k // 1000 - 1][0] == year}
+        self.assertEqual(sorted(int(c) for c in df.compromisos), sorted(expected))
+        for _, row in df.iterrows():
+            with self.subTest(line=int(row.compromisos)):
+                self.assertEqual((row.func1, row.func, row.econ), expected[int(row.compromisos)])
+
+    def test_cuipo_snapshot_boost_line_items(self):
+        cuipo_snapshot(2024).to_csv(os.path.join(DATOS_DIR, "cuipo_gastos_ejecucion_2024.csv"), index=False)
+        self.run_nb()
+        self.assert_boost_line_items(self.subnational(2024), 2024)
+
+    def test_cuipo_workbook_boost_line_items(self):
+        write_workbook(os.path.join(GASTOS_DIR, "2021_EJECUCION_DE_GASTOS.xlsx"), cuipo_workbook(2021))
+        self.run_nb()
+        df = self.subnational(2021)
+        self.assert_boost_line_items(df, 2021)  # corporations and companies left out in 2021
+        self.assertNotIn("217605000", set(df.codigofut))
+
+    def test_cuipo_line_item_detail(self):
+        cuipo_snapshot(2024).to_csv(os.path.join(DATOS_DIR, "cuipo_gastos_ejecucion_2024.csv"), index=False)
+        self.run_nb()
+        df = self.subnational(2024)
+        self.assertEqual(df.columns.tolist(), ["year", "codigofut", "entity_name", "concept_code",
+                                               "econ1", "econ2", "econ3", "econ4", "econ5", "func1", "func", "econ",
+                                               "compromisos", "obligaciones", "pagos"])
+        df = df[df.codigofut == "110505000"].set_index("concept_code")
+        salary = df.loc["2.1.1.01.01.001.01"]
+        # Names stop at the 15-character level, as in the BOOST workbook's Sub_mega sheet
+        self.assertEqual(salary[["econ1", "econ2", "econ3", "econ4", "econ5"]].tolist(),
+                         ["FUNCIONAMIENTO", "GASTOS DE PERSONAL", "PLANTA DE PERSONAL PERMANENTE",
+                          "FACTORES CONSTITUTIVOS DE SALARIO", "FACTORES SALARIALES COMUNES"])
+        self.assertEqual(df.loc["2.1.2.02.02.008", "pagos"], 1010.25)  # missing pagos filled from obligaciones
+        self.assertNotIn("2.1.7", df.index)  # no econ3 level
+        self.assertNotIn(99999.5, set(df.compromisos))  # vigencia 2
+
+    def test_workbooks_from_snapshot_years_ignored(self):
+        write_workbook(os.path.join(GASTOS_DIR, "2023_EJECUCION_DE_GASTOS.xlsx"), cuipo_workbook(2021))
+        self.run_nb()
+        self.assertFalse(os.path.exists(os.path.join(OUT_DIR, "subnational_gastos_cuipo_2023.csv")))
 
 if __name__ == "__main__":
     unittest.main()
