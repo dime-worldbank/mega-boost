@@ -29,6 +29,22 @@ OCR_WORD_FIXES = {'Oe': 'De', 'Naclonal': 'Nacional', 'Pijblicos': 'Públicos',
                   'Rjqljeza': 'Riqueza', 'O8': '08', 'PatriMonio': 'Patrimonio'}
 OCR_TRUNCATED_ENDINGS = {'Aduanas Y': 'Aduanas Y Recargos'}
 
+# Workbook author's label rules, for lines no code rule or label map categorises; first match wins.
+# The workbook's pre-2019 Revenue rows apply the same rules as formulas, so keep the two in step.
+EXCISE_BY_PRODUCT = 'excise by product'
+FUELS = ('Excises', 'Excises (Fuels)')
+KEYWORD_RULES = [
+    ('impuesto al consumo', EXCISE_BY_PRODUCT), ('impuesto nacional al consumo', EXCISE_BY_PRODUCT),
+    ('multa', ('Permits and Fees', None)), ('tasas y derechos', ('Permits and Fees', None)),
+    ('impuesto al patrimonio', ('Property Taxes', None)), ('impuesto a la riqueza', ('Property Taxes', None)),
+    ('impuesto sobre la riqueza', ('Property Taxes', None)),
+    ('impuesto sobre aduanas', ('Customs', None)),
+    ('carbono', FUELS), ('gasolina', FUELS), ('acpm', FUELS),
+]
+EXCISE_PRODUCTS = [('cerveza', 'Excises (Alcohol)'), ('licor', 'Excises (Alcohol)'), ('vino', 'Excises (Alcohol)'),
+                   ('aperitivo', 'Excises (Alcohol)'), ('cigarrillo', 'Excises (Tobacco)'), ('tabaco', 'Excises (Tobacco)'),
+                   ('gasolina', 'Excises (Fuels)'), ('acpm', 'Excises (Fuels)')]
+
 CENTRAL_COLUMNS = ['year', 'econ1', 'econ2', 'econ3', 'econ4', 'approved', 'executed',
                    'econ_rev', 'econ_rev_sub', 'exclude_from_total']
 
@@ -68,6 +84,20 @@ def lookup_line(line_map, sheet, label):
 
 def exclude_from_total(label):
     return label in CENTRAL_BORROWING_LINES
+
+
+def keyword_category(labels):
+    """Category from KEYWORD_RULES for the first label (econ3, then econ4) that matches; None if none do."""
+    labels = [normalize_label(l) for l in labels if isinstance(l, str)]
+    for label in labels:
+        for keyword, category in KEYWORD_RULES:
+            if re.search(rf'\b{keyword}', label):
+                if category == EXCISE_BY_PRODUCT:
+                    text = ' '.join(labels)
+                    sub = next((s for product, s in EXCISE_PRODUCTS if re.search(rf'\b{product}', text)), None)
+                    return 'Excises', sub
+                return category
+    return None
 
 
 def read_cuadros_sheet(path, sheet_name):
@@ -121,12 +151,14 @@ def parse_cuadros(path, line_map):
                 continue
             if sheet == 'C1' and hierarchy['econ1'] == '':
                 continue
+            econ_rev, econ_rev_sub = ((line['econ_rev'], line['econ_rev_sub']) if line['econ_rev']
+                                      else keyword_category([hierarchy['econ3'], r.label]) or (None, None))
             sheet_lines.append({
                 'year': year,
                 'econ1': hierarchy['econ1'] or line['econ1'], 'econ2': hierarchy['econ2'],
                 'econ3': hierarchy['econ3'], 'econ4': r.raw_label,
                 'approved': r.approved, 'executed': r.executed,
-                'econ_rev': line['econ_rev'], 'econ_rev_sub': line['econ_rev_sub'],
+                'econ_rev': econ_rev, 'econ_rev_sub': econ_rev_sub,
                 'exclude_from_total': exclude_from_total(r.label),
             })
         assert expected_total is not None, f'No total row found in {sheet} of {path}'
@@ -158,10 +190,10 @@ def tag_frozen(frozen, line_map):
     def category(row):
         leaf = next(v for v in (row.econ4, row.econ3, row.econ2) if isinstance(v, str))
         label = normalize_label(strip_code_prefix(leaf))
-        if label in categories.index:
-            hit = categories.loc[label]
-            return pd.Series([hit.econ_rev or None, hit.econ_rev_sub or None, exclude_from_total(label)])
-        return pd.Series([None, None, exclude_from_total(label)])
+        hit = categories.loc[label] if label in categories.index else None
+        econ_rev, econ_rev_sub = ((hit.econ_rev, hit.econ_rev_sub) if hit is not None and hit.econ_rev
+                                  else keyword_category([row.econ3, leaf]) or (None, None))
+        return pd.Series([econ_rev or None, econ_rev_sub or None, exclude_from_total(label)])
 
     df[['econ_rev', 'econ_rev_sub', 'exclude_from_total']] = df.apply(category, axis=1)
     return df[CENTRAL_COLUMNS]
@@ -199,12 +231,14 @@ SUBNATIONAL_RULES = {
     # Transfers and financing: out of total revenue to avoid double counting
     **{c: EXCLUDED for c in
        ['1.1.02.06', '1.2.06', '1.2.07', '1.2.08', '1.2.10', '1.2.12', 'TI.A.2.6', 'TI.B.1', 'TI.B.4', 'TI.B.6', 'TI.B.10']},
+    # Fondo de subsidio de la sobretasa a la gasolina; CUIPO books it under capital transfers (1.2.08.06.001)
+    'TI.B.3': EXCLUDED,
 }
 
 
-def classify_subnational(code):
+def classify_subnational(code, labels=()):
     matches = [p for p in SUBNATIONAL_RULES if code == p or code.startswith(p + '.')]
-    rule = SUBNATIONAL_RULES[max(matches, key=len)] if matches else None
+    rule = SUBNATIONAL_RULES[max(matches, key=len)] if matches else keyword_category(labels)
     if rule == EXCLUDED:
         return None, None, True
     if rule == PREDIAL:
@@ -294,7 +328,7 @@ def read_subnational(year, ejecucion_path, programacion_path):
     df['econ4'] = df.concept_code.map(lambda c: f'{c} {names.get(c, "")}'.strip())
 
     df[['econ_rev', 'econ_rev_sub', 'exclude_from_total']] = pd.DataFrame(
-        df.concept_code.map(classify_subnational).tolist(), index=df.index)
+        [classify_subnational(c, (e3, e4)) for c, e3, e4 in zip(df.concept_code, df.econ3, df.econ4)], index=df.index)
 
     sums = df.groupby('codigo_fut')[['approved', 'executed']].sum(min_count=1)
     check = root.drop(columns='year').set_index('codigo_fut').join(sums, rsuffix='_leaves')

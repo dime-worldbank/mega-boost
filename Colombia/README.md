@@ -52,6 +52,11 @@ revenue from 2019 onward, one row per revenue line, tagged with BOOST revenue ca
 (`econ_rev` / `econ_rev_sub`, the same set as Albania's `alb_boost_rev_gold`). The Colombia
 BOOST workbook's REV indicators (Approved/Executed rows 299–320) are computed from this table.
 
+The workbook's `Revenue` sheet also holds pre-2019 rows (central 2006–2018, local 2000–2018)
+that this pipeline doesn't produce. Their categories come from workbook formulas that apply the
+same [keyword rules](#keyword-rules). Local 2000–2016 is one total row a year and stays
+uncategorised.
+
 ### How it runs
 
 1. **Extract** (`extract_revenue_to_csv.py`, pandas). The existing
@@ -111,9 +116,29 @@ All raw files live in the BOOSTProcessed SharePoint under
    "programacion" in the name.
 2. Run the Colombia job. If the extract fails on `Unmapped central revenue line in C2: …`, add
    that label to `central_revenue_lines.csv` (normalized: lowercase, no accents or punctuation)
-   with its category, or leave the category blank. If it fails on a header layout, extend the
-   header detection and add a test fixture in that year's layout.
+   with its category, or leave the category blank (the keyword rules still apply). If it fails
+   on a header layout, extend the header detection and add a test fixture in that year's layout.
 3. If the workbook needs the new year, add its year column to the REV rows.
+
+### Keyword rules
+
+The workbook author's label rules (`KEYWORD_RULES`) categorise lines that no code rule or label
+map does. They're checked against econ3, then econ4, and the first match wins:
+
+| Label contains | Category |
+|---|---|
+| *impuesto al consumo*, *impuesto nacional al consumo* | Excises, with the subcategory from the product named (cerveza, licores, vinos, aperitivos → Alcohol; cigarrillos, tabaco → Tobacco); none if no product is named |
+| *multa*, *tasas y derechos* | Permits and Fees |
+| *impuesto al patrimonio*, *impuesto a/sobre la riqueza* | Property Taxes |
+| *impuesto sobre aduanas* | Customs |
+| *carbono*, *gasolina*, *acpm* | Excises (Fuels) |
+
+- **Precedence:** `exclude_from_total`, then the code rules or label map, then the keyword
+  rules, then the default. Excluded transfers like *Participación de la sobretasa al ACPM* stay
+  excluded.
+- **Matching on econ3 is deliberate.** It covers lines whose own label doesn't name the tax, e.g.
+  *Intereses moratorios* under *Multas y Sanciones*.
+- **Keep the workbook formulas for pre-2019 rows in step** with this list.
 
 ### Decisions: central
 
@@ -134,6 +159,9 @@ All raw files live in the BOOSTProcessed SharePoint under
     the label named, so a new tax (e.g. 2025's *Impuesto Especial para el Catatumbo*) is never
     silently dropped. Add it to the map and rerun.
   - Sheets C1, C3, C4 and C5 use sheet-wide defaults.
+  - Lines the map leaves uncategorised fall back to the [keyword rules](#keyword-rules). That
+    categorises the frozen years' label variants (e.g. *Impuesto Sobre La Riqueza*) and C4 funds
+    such as *Fondo sobretasa al ACPM*.
   - Each sheet's lines must add up to its TOTAL row.
 - **Central includes Establecimientos Públicos** (from sheet C1), matching the frozen
   2019–2022 line *Ingresos de los Establecimientos Públicos*. Central totals therefore equal
@@ -157,11 +185,12 @@ All raw files live in the BOOSTProcessed SharePoint under
 - **Executed for FUT years is `Total Ingresos`** (`Recaudo` plus *sin situación de fondos*).
   It matches the workbook's earlier local totals; `Recaudo` alone is about 20% lower.
 - **Categories come from concept codes** (`SUBNATIONAL_RULES`, longest prefix wins), covering
-  CUIPO (2021+) and FUT (2019–2020). Lines with no specific category are
-  `Subnational Own Revenues`.
+  CUIPO (2021+) and FUT (2019–2020). Lines no code rule covers go through the
+  [keyword rules](#keyword-rules); the rest are `Subnational Own Revenues`.
 - **Excluded from total revenue** (`exclude_from_total`): intergovernmental current transfers
   (CUIPO `1.1.02.06`, all of it, including SGP; FUT `TI.A.2.6`), capital transfers and
-  cofinancing (`1.2.08`, `TI.B.1`), borrowing (`1.2.06`, `1.2.07`, `TI.B.4`), prior-year
+  cofinancing (`1.2.08`, `TI.B.1`, and FUT `TI.B.3` *Fondo de subsidio de la sobretasa a la
+  gasolina*, which CUIPO books under `1.2.08`), borrowing (`1.2.06`, `1.2.07`, `TI.B.4`), prior-year
   balances (`1.2.10`, `TI.B.6`) and FONPET withdrawals (`1.2.12`, `TI.B.10`). Together that's
   about 60% of subnational revenue. The rows are kept and flagged rather than dropped.
 - **Impuesto Predial stays in Income Tax** (workbook author, 2026-10-21;
@@ -174,6 +203,11 @@ All raw files live in the BOOSTProcessed SharePoint under
   on imports (IVA externo), roughly 24–44 tn COP a year. From 2024 MinHacienda reports IVA
   externo separately, and it's counted as VAT. So Customs drops to about 5–6 tn and VAT rises by
   the same amount. The frozen years can't be split.
+- **Gambling rights:** *Derechos de explotación de juegos de suerte y azar* sit under *Tasas y
+  Derechos* in the 2017–2018 local rows, so the keyword rules make them Permits and Fees. CUIPO
+  (2021+) files them as `1.1.02.07.001`, under *Otros ingresos no tributarios*, which stays
+  `Subnational Own Revenues` (about 1.1 tn COP in 2024). The workbook author hasn't yet decided
+  whether to align them.
 - **C1 header layout varies:** "Concepto" sits on either header row depending on the year, so
   the parser anchors on the column-number row `(3)=(1+2)` instead.
 - **Small root mismatches:** one 2019 entity's FUT `TI.A.2` approved exceeds its children by

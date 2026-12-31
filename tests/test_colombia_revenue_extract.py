@@ -226,6 +226,43 @@ class ColombiaRevenueExtractTest(unittest.TestCase):
         self.assertTrue(df.loc["Recursos de crédito interno", "exclude_from_total"])
         self.assertFalse(df.drop(index="Recursos de crédito interno").exclude_from_total.any())
 
+    def test_central_keyword_rules(self):
+        wb = cuadros_workbook(2025, extra_c2=[("Impuesto Nacional al Consumo", 1, 1), ("Impuesto a la Riqueza", 1, 1)])
+        wb["C4 FE"] = cuadro("Cuadro No. 4.", 2025, [
+            ("Fondo de recursos SOAT y FONSAT", 2, 1.5),
+            ("Fondo sobretasa al ACPM (Ley 488/98)", 1, 1),
+            ("Fondo subsidio sobretasa Gasolina Ley 488/98", 1, 1),
+            ("Fondo Especial para el Recaudo por Multas y Cobro Coactivo (Art. 6 Ley 2197 de 2022)", 1, 1),
+            ("Fondo para la Promoción del Patrimonio, la Cultura, las Artes y la Creatividad", 1, 1),
+            ("TOTAL FONDOS ESPECIALES DE LA NACIÓN", 6, 5.5),
+        ])
+        write_workbook(cuadros_path(2025), wb)
+        self.run_nb()
+        df = self.out("revenue_central_2025.csv").set_index("econ4")[["econ_rev", "econ_rev_sub"]].fillna("")
+        self.assertEqual(df.loc["Impuesto Nacional al Consumo"].tolist(), ["Excises", ""])
+        self.assertEqual(df.loc["Impuesto a la Riqueza"].tolist(), ["Property Taxes", ""])
+        self.assertEqual(df.loc["Fondo sobretasa al ACPM (Ley 488/98)"].tolist(), ["Excises", "Excises (Fuels)"])
+        self.assertEqual(df.loc["Fondo subsidio sobretasa Gasolina Ley 488/98"].tolist(), ["Excises", "Excises (Fuels)"])
+        self.assertEqual(df.loc["Fondo Especial para el Recaudo por Multas y Cobro Coactivo (Art. 6 Ley 2197 de 2022)"].tolist(),
+                         ["Permits and Fees", ""])
+        self.assertEqual(df.loc["Fondo para la Promoción del Patrimonio, la Cultura, las Artes y la Creatividad"].tolist(), ["", ""])
+        self.assertEqual(df.loc["Fondo de recursos SOAT y FONSAT"].tolist(), ["", ""])
+
+    def test_frozen_keyword_rules(self):
+        frozen = pd.DataFrame([
+            [2021, "Central", "1.1 Ingresos Corrientes", "01 Ingresos Tributarios", "2 Impuestos Indirectos", "08 Impuesto Naclonal Al Consumo", 5, 4],
+            [2021, "Central", "1.1 Ingresos Corrientes", "01 Ingresos Tributarios", "1 Impuestos Directos", "08 Impuesto Sobre La Riqueza", 1, 1],
+            [2021, "Central", "1.1 Ingresos Corrientes", "01 Ingresos Tributarios", "1 Impuestos Directos", "11 Impuesto Al Patrimonio (Ley 1943 De 2018)", 1, 1],
+            [2021, "Central", "1.1 Ingresos Corrientes", "01 Ingresos Tributarios", "1 Impuestos Directos", "06 Gravamen A Los Movimientos Financieros", 3, 3],
+        ], columns=FROZEN.columns)
+        frozen.to_csv(os.path.join(AUX_DIR, "central_revenue_2019_2022.csv"), index=False)
+        self.run_nb()
+        df = self.out("revenue_central_2021.csv").set_index("econ4")[["econ_rev", "econ_rev_sub"]].fillna("")
+        self.assertEqual(df.loc["08 Impuesto Nacional Al Consumo"].tolist(), ["Excises", ""])
+        self.assertEqual(df.loc["08 Impuesto Sobre La Riqueza"].tolist(), ["Property Taxes", ""])
+        self.assertEqual(df.loc["11 Impuesto Al Patrimonio (Ley 1943 De 2018)"].tolist(), ["Property Taxes", ""])
+        self.assertEqual(df.loc["06 Gravamen A Los Movimientos Financieros"].tolist(), ["", ""])
+
     def test_frozen_tagged(self):
         self.run_nb()
         self.assert_golden("revenue_central_2022.csv")
@@ -363,6 +400,7 @@ class ClassifySubnationalTest(unittest.TestCase):
         ("1.1.02.06.001", EXCLUDED), ("1.1.02.06.003.01", EXCLUDED), ("1.2.06", EXCLUDED), ("1.2.07.01", EXCLUDED),
         ("1.2.08.06.001", EXCLUDED), ("1.2.10", EXCLUDED), ("1.2.12", EXCLUDED),
         ("TI.A.2.6.1", EXCLUDED), ("TI.B.1.1", EXCLUDED), ("TI.B.4", EXCLUDED), ("TI.B.6", EXCLUDED), ("TI.B.10", EXCLUDED),
+        ("TI.B.3", EXCLUDED),
         ("1.1.01.02.200", OWN), ("TI.A.1.5", OWN), ("1.2.05", OWN), ("TI.B.8", OWN),
         ("1.1.01.01.2001", OWN), ("TI.A.1.30", OWN), ("TI.A.1.2.1", FEES), ("TI.A.1.20", OWN), ("TI.B.11", OWN),
     ]
@@ -372,6 +410,28 @@ class ClassifySubnationalTest(unittest.TestCase):
         for code, expected in self.CASES:
             with self.subTest(code=code):
                 self.assertEqual(m.classify_subnational(code), expected)
+
+    KEYWORD_CASES = [
+        # (code, (econ3, econ4), expected)
+        ("1.1.01.40.01", ("1.1.01.40 OTROS INGRESOS TRIBUTARIOS", "1.1.01.40.01 IMPUESTO AL CONSUMO DE CERVEZA"), ALCOHOL),
+        ("1.1.01.40.02", ("1.1.01.40 IMPUESTO AL CONSUMO DE CIGARRILLOS Y TABACO", "1.1.01.40.02 CON DESTINO AL DEPORTE"), TOBACCO),
+        ("1.1.01.40.03", ("1.1.01.40 OTROS", "1.1.01.40.03 IMPUESTO AL CONSUMO DE TELEFONIA"), ("Excises", None, False)),
+        ("1.1.02.07.009", ("1.1.02.07 OTROS", "1.1.02.07.009 MULTAS DE GOBIERNO"), FEES),
+        ("1.1.02.07.010", ("1.1.02.07 TASAS Y DERECHOS", "1.1.02.07.010 PEAJES"), FEES),
+        ("1.1.02.07.011", ("1.1.02.07 OTROS", "1.1.02.07.011 IMPUESTO A LA RIQUEZA"), ("Property Taxes", None, False)),
+        ("1.1.02.07.012", ("1.1.02.07 OTROS", "1.1.02.07.012 SOBRETASA AL ACPM"), FUELS),
+        ("1.1.02.07.013", ("1.1.02.07 OTROS", "1.1.02.07.013 PARTICIPACION POR EL CONSUMO DE LICORES"), OWN),
+        # Exclusions and code rules win over keywords
+        ("1.1.02.06.003.01.10", ("1.1.02.06 TRANSFERENCIAS", "1.1.02.06.003.01.10 PARTICIPACION DE LA SOBRETASA AL ACPM"), EXCLUDED),
+        ("1.1.01.02.105", ("1.1.01.02 IMPUESTOS INDIRECTOS", "1.1.01.02.105 IMPUESTO AL CONSUMO DE CERVEZAS"), ALCOHOL),
+        ("1.1.01.02.200", ("1.1.01.02 IMPUESTOS INDIRECTOS", None), OWN),
+    ]
+
+    def test_keyword_fallback(self):
+        m = load_notebook_module()
+        for code, labels, expected in self.KEYWORD_CASES:
+            with self.subTest(code=code):
+                self.assertEqual(m.classify_subnational(code, labels), expected)
 
     def test_predial_switch(self):
         m = load_notebook_module()

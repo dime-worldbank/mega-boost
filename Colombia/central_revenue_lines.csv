@@ -29,11 +29,11 @@ C2,total ingresos corrientes de la nacion,,,,,,1
 C3,*,Recursos de Capital,,,,,0
 C4,*,Fondos Especiales,,,,,0
 C5,*,Contribuciones Parafiscales,,,,,0
-C2,impuesto a la riqueza,,,,,,0
+C2,impuesto a la riqueza,,,,Property Taxes,,0
 C2,impuesto de normalizacion tributaria,,,,,,0
 C2,gravamen a los movimientos financieros,,,,,,0
 C2,impuesto al turismo,,,,,,0
-C2,impuesto nacional al consumo,,,,,,0
+C2,impuesto nacional al consumo,,,,Excises,,0
 C2,impuesto a productos comestibles ultra procesados industrialmente,,,,,,0
 C2,impuesto a productos plasticos de un solo uso,,,,,,0
 C2,impuesto a las bebidas ultra procesadas azucaradas,,,,,,0
