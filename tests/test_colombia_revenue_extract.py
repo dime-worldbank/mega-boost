@@ -151,6 +151,7 @@ class ColombiaRevenueExtractTest(unittest.TestCase):
         os.makedirs(AUX_DIR)
         os.makedirs(SUBNAT_DIR)
         FROZEN.to_csv(os.path.join(AUX_DIR, "central_revenue_2019_2022.csv"), index=False)
+        shutil.copy(os.path.join(FIXTURES, "central_revenue_lines.csv"), AUX_DIR)
 
     def write_subnat(self, files):
         for name, sheets in files:

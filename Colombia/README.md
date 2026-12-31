@@ -115,9 +115,10 @@ All raw files live in the BOOSTProcessed SharePoint under
    above give the download steps). Name subnational files with the year first and "ejecucion" /
    "programacion" in the name.
 2. Run the Colombia job. If the extract fails on `Unmapped central revenue line in C2: …`, add
-   that label to `central_revenue_lines.csv` (normalized: lowercase, no accents or punctuation)
-   with its category, or leave the category blank (the keyword rules still apply). If it fails
-   on a header layout, extend the header detection and add a test fixture in that year's layout.
+   that label to `auxiliary/central_revenue_lines.csv` in BOOSTProcessed (normalized: lowercase,
+   no accents or punctuation) with its category, or leave the category blank (the keyword rules
+   still apply). If it fails on a header layout, extend the header detection and add a test
+   fixture in that year's layout.
 3. If the workbook needs the new year, add its year column to the REV rows.
 
 ### Keyword rules
@@ -153,8 +154,10 @@ map does. They're checked against econ3, then econ4, and the first match wins:
     `OCR_TRUNCATED_ENDINGS`); the numbers are untouched. Fixes: `Oe`→`De`,
     `Naclonal`→`Nacional`, `Pijblicos`→`Públicos`, `Rjqljeza`→`Riqueza`, `O8`→`08`,
     `PatriMonio`→`Patrimonio`, `Aduanas Y`→`Aduanas Y Recargos`.
-- **Central lines are categorised by label** via `central_revenue_lines.csv`, because the
-  MinHacienda tables have no codes.
+- **Central lines are categorised by label** via `auxiliary/central_revenue_lines.csv`, because
+  the MinHacienda tables have no codes. Like the other mapping files, it lives in the
+  BOOSTProcessed `auxiliary/` folder, not in git; the copy under `tests/fixtures/colombia/` is
+  only for tests.
   - Every C2 (current revenue) line must be listed. Any unlisted line fails the extract with
     the label named, so a new tax (e.g. 2025's *Impuesto Especial para el Catatumbo*) is never
     silently dropped. Add it to the map and rerun.

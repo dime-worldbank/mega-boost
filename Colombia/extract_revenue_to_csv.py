@@ -59,7 +59,7 @@ def strip_code_prefix(label):
     return re.sub(r'^\d+(\.\d+)*\s+', '', label)
 
 
-def load_line_map(path='./central_revenue_lines.csv'):
+def load_line_map(path):
     return pd.read_csv(path, dtype=str).fillna('')
 
 
@@ -375,7 +375,7 @@ if __name__ == '__main__':
         microdata_csv_dir = os.environ.get('OUTPUT_DIR') or input('Enter the output directory: ').strip()
         Path(microdata_csv_dir).mkdir(parents=True, exist_ok=True)
 
-    line_map = load_line_map()
+    line_map = load_line_map(f'{RAW_INPUT_DIR}/{COUNTRY}/auxiliary/central_revenue_lines.csv')
 
     frozen = pd.read_csv(f'{RAW_INPUT_DIR}/{COUNTRY}/auxiliary/central_revenue_2019_2022.csv')
     for year, df in tag_frozen(frozen, line_map).groupby('year'):
