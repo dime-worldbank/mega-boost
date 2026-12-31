@@ -51,18 +51,33 @@ Saved in OneDrive > Colombia public > Data from authorities > subnational > ingr
 
 | Level | Years | Source | Extract output |
 |---|---|---|---|
-| Central | 2019+ | `datos_gov_co/pgn_gastos_{year}.csv`: MinHacienda's *Información de Gastos del PGN* (`5phs-yqfw`), December, current-year execution only | `central_gastos_{year}.csv` |
+| Central | 2019+ | `datos_gov_co/pgn_gastos_{year}.csv`: MinHacienda's *Información de Gastos del PGN* (`5phs-yqfw`), December, current-year execution only | `central_gastos_{year}.csv`, already mapped to BOOST |
 | Subnational | 2013–2020 | `subnational/gastos/{year}_FUT_Gastos{Funcionamiento,Inversion}.xlsx` | `subnational_gastos_{year}_FUT_*.csv` |
 | Subnational | 2021–2022 | `subnational/gastos/{year}_EJECUCION_DE_GASTOS.xlsx` | `subnational_gastos_{year}_EJECUCION_DE_GASTOS.csv` |
 | Subnational | 2023+ | `datos_gov_co/cuipo_gastos_ejecucion_{year}.csv`: the Contraloría's CUIPO *Ejecución de Gastos* (`4f7r-epif`), December, departments and municipalities, summed on the server by entity, concept, budget section and vigencia | `subnational_gastos_{year}_EJECUCION_DE_GASTOS.csv` |
 
 ### Decisions: expenditure
 
-- **Central keeps Cuadro No. 7's shape.** The extract rebuilds its columns from the PGN fields,
-  so the BOOST mapping is unchanged: `func1` is the sector, `admin1` the entity code and name,
-  `econ1`/`econ2` the expense type and detail in Cuadro No. 7's wording (debt under
-  *Funcionamiento*), and `econ3` the budget line, e.g. `03-03-01-999- OTRAS TRANSFERENCIAS`.
-  An expense detail not in `ECON2_BY_TYPE_DETAIL` fails the extract.
+- **Central lines are mapped to BOOST in the extract, from PGN codes.** `central_gastos_{year}.csv`
+  has one row per entity and budget line (`concept_code`, e.g. `A-03-03-01-999`: tipo de gasto,
+  then detalle and the deeper levels) with `func`, `func_sub`, `econ` and `econ_sub`, and the DLT
+  only loads it. The rules, in order:
+  - **Left out:** financial assets (`A-06`) and the SGP participations for education and health
+    (`A-03-03-05-001`/`002`), which are counted in subnational spending.
+  - **func:** Judiciary sectors and the police/public-safety entities (`PUBLIC_SAFETY_ENTITIES`)
+    → Public order and safety; then defence, economic, environment and housing sectors; then the
+    pension and social-security funds (entity codes `1912`–`1914`) → Social protection; then
+    health, recreation and education sectors; anything else → General public services.
+  - **econ:** investment (`C`) → Capital expenditures; transfers (`A-03`, `A-04`) of a pension
+    entity or a line named *(de pensiones)* → Social benefits / Pensions, and `A-03-03-04-052` →
+    Social benefits / Social Assistance; personnel (`A-01`) → Wage bill; goods and services and
+    commercialisation (`A-02`, `A-05`) → Goods and services unless pension-related; lines named
+    *subsidio* → Subsidies unless pension-related; debt (`B`) → Interest on debt; the rest →
+    Other expenses.
+  - An unknown detail code fails the extract.
+
+  These rules reproduce the Cuadro No. 7-based mapping exactly: on 2019–2025 every one of the
+  24,848 lines gets the same classification and amounts as before.
 - **Reservas and cuentas por pagar are left out.** They're earlier years' commitments paid this
   year and already counted in their own year. Without them, totals equal Cuadro No. 7 in every
   year from 2019 to 2025.
@@ -74,7 +89,10 @@ Saved in OneDrive > Colombia public > Data from authorities > subnational > ingr
 - **The PGN reports entities under their current sector and code.** Entities that moved, e.g.
   Ministerio de Ciencia (410600 → 460200) and INSOR and INCI (Education → the equality sector),
   appear under the new sector in every year, about 0.02 tn COP of Education in 2019–2021.
-- **Sector names have no accents in the PGN**, so the BOOST mapping compares them without accents.
+- **The workbook's expenditure formulas need repointing.** Its Approved/Executed rows re-implement
+  the mapping as `SUMIFS` over Cuadro No. 7's text in `Raw data` (`func1`, `admin1`, `econ1`–`econ3`),
+  which no longer exists. They should sum `col_central_gold` by `func`/`econ`, as the revenue rows
+  do with `econ_rev`.
 - **Subnational 2023+ includes the 7 municipalities with non-standard codes**, as the DNP
   workbooks did. `auxiliary/subnational_entity_overrides.csv` now gives them a department.
 - **`expected_subnational_by_year.csv`'s 2023 row count is the snapshot's (132,968).** The
@@ -85,7 +103,7 @@ Saved in OneDrive > Colombia public > Data from authorities > subnational > ingr
 
 Run `download_datos_gov_co.py` (see the revenue [Adding a year](#adding-a-year)), then the
 Colombia job. If the extract fails on `Unmapped central expense type/detail`, add the code to
-`ECON2_BY_TYPE_DETAIL` in the Cuadro No. 7 wording the BOOST mapping expects.
+`KNOWN_DETAILS` in `extract_expenditure_to_csv.py`, and to the BOOST rules if it needs one.
 
 ## Revenue pipeline
 

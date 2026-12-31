@@ -1,8 +1,8 @@
 # Databricks notebook source
 import dlt
 from pyspark.sql.functions import substring, col, lit, when, element_at,\
-  split, upper, length, lead, expr, trim, lpad, concat, concat_ws, last,\
-  coalesce, size, count, sum, lower, translate
+  split, length, lead, expr, trim, lpad, concat, concat_ws,\
+  coalesce, size, count, sum, lower
 from pyspark.sql.window import Window
 from pyspark.sql.types import IntegerType
 
@@ -376,16 +376,15 @@ def col_subnat_quality():
 
 ## Central ##
 
-CENTRAL_SCHEMA = ("year INT, func1 STRING, admin1 STRING, econ1 STRING, econ2 STRING, econ3 STRING, "
-                  "ApropiacionDefinitiva DOUBLE, Compromiso DOUBLE, Obligacion DOUBLE, Pago DOUBLE")
+CENTRAL_SCHEMA = ("year INT, sector STRING, admin2 STRING, concept_code STRING, concept_name STRING, "
+                  "func STRING, func_sub STRING, econ STRING, econ_sub STRING, "
+                  "approved DOUBLE, commitments DOUBLE, obligations DOUBLE, executed DOUBLE")
 
-# extract_expenditure_to_csv writes the PGN lines in Cuadro No. 7's columns and wording
+# extract_expenditure_to_csv maps the PGN lines to BOOST func/econ
 @dlt.expect_or_drop("year_not_null", "year IS NOT NULL")
-@dlt.expect_or_drop("econ1_not_null", "econ1 IS NOT NULL")
-@dlt.expect_or_drop("econ2_not_null", "econ2 IS NOT NULL")
-@dlt.expect_or_drop("econ3_not_null", "econ3 IS NOT NULL")
-@dlt.expect_or_drop("func1_not_null", "func1 IS NOT NULL")
-@dlt.expect_or_drop("admin1_not_null", "admin1 IS NOT NULL")
+@dlt.expect_or_drop("admin2_not_null", "admin2 IS NOT NULL")
+@dlt.expect_or_drop("func_not_null", "func IS NOT NULL")
+@dlt.expect_or_drop("econ_not_null", "econ IS NOT NULL")
 @dlt.table(name='col_central_gold')
 def col_central_gold():
     return (spark.read
@@ -395,100 +394,6 @@ def col_central_gold():
       .load(f'{COUNTRY_MICRODATA_DIR}/central_gastos_*.csv'))
 
 # TODO: add central quality checks – idea: against official summary items
-
-# COMMAND ----------
-
-## Harmonize to BOOST – Central ##
-
-@dlt.table(name=f'col_central_boost_silver_from_raw')
-def col_central_boost_silver_from_raw():
-  return (dlt.read('col_central_gold')
-    # The PGN's sector names have no accents; compare without them
-    .withColumn('func1_key', translate(upper(col('func1')), 'ÁÉÍÓÚÜÑ', 'AEIOUUN'))
-    .filter(~(lower(col('econ2')) == "adquisición de activos financieros"))
-    .filter(~col('econ3').startswith('03-03-05-001') & ~col('econ3').startswith('03-03-05-002'))
-    .withColumn('pension',
-      upper(col("admin1")).like('%PENSIONES%') | upper(col("econ3")).like('%(DE PENSIONES)%')
-    )
-    .withColumn('subsidy',
-      upper(col("econ3")).like('%SUBSIDIO%')
-    )
-    .withColumn('func_sub',
-      when(
-        col("func1_key").isin("RAMA JUDICIAL", "JUSTICIA Y DEL DERECHO") , "Judiciary"
-      ).when(
-        (col("admin1").startswith("151100") |
-         col("admin1").startswith("151201") |
-         col("admin1").startswith("151600") |
-         col("admin1").startswith("160101") |
-         col("admin1").startswith("160102")), "Public Safety"
-      )
-    )
-    .withColumn('func',
-      when(
-        col("func_sub").isin("Judiciary", "Public Safety") , "Public order and safety"
-      ).when(
-        col("func1_key") == "DEFENSA Y POLICIA", "Defence" # important for this to be after "Public order and safety" to exclude those line items
-      ).when(
-        col("func1_key").isin(
-          "AGRICULTURA Y DESARROLLO RURAL", 
-          "TRANSPORTE",
-          "MINAS Y ENERGIA",
-          "TECNOLOGIAS DE LA INFORMACION Y LAS COMUNICACIONES",
-          "COMERCIO, INDUSTRIA Y TURISMO",
-          "EMPLEO PUBLICO",
-        ), "Economic affairs"
-      ).when(
-        col("func1_key") == "AMBIENTE Y DESARROLLO SOSTENIBLE", "Environmental protection"
-      ).when(
-        col("func1_key") == "VIVIENDA, CIUDAD Y TERRITORIO", "Housing and community amenities"
-      ).when(
-        (col("admin1").startswith("1912") |
-         col("admin1").startswith("1913") |
-         col("admin1").startswith("1914")), "Social protection" 
-         # In excel there is overlap between SP & health, it's removed here
-      ).when(
-        col("func1_key") == "SALUD Y PROTECCION SOCIAL", "Health" # important for this to be after Social protection
-      ).when(
-        col("func1_key").isin(
-          "CULTURA", 
-          "DEPORTE Y RECREACION"
-        ), "Recreation, culture and religion"
-      ).when(
-        col("func1_key") == "EDUCACION", "Education"
-      ).otherwise(
-        lit("General public services")
-      )
-    ).withColumn('econ_sub',
-      when(
-        (col("pension") & (col("econ2") == "Transferencias")), "Pensions"
-      ).when(
-        col("econ3").startswith("03-03-04-052"), "Social Assistance"
-      )
-    ).withColumn('econ',
-      when(
-        col("econ1") == 'Inversion', "Capital expenditures"
-      ).when(
-        col("econ_sub").isin(
-          "Pensions",
-          "Social Assistance"
-        ), "Social benefits"
-      ).when(
-        col("econ2") == 'Gastos de Personal' , "Wage bill"
-      ).when(
-        (col("econ2").isin(
-          "Adquisición de Bienes y Servicios",
-          "Gastos de Comercialización y Producción"
-        ) & ~col("pension")), "Goods and services"
-      ).when(
-        (col("subsidy") & ~col("pension")), "Subsidies"
-      ).when(
-        lower(col('econ2')).startswith("servicio de la deuda"), 'Interest on debt'
-      ).otherwise( # Colombia has no "Other grants and transfers"
-        lit("Other expenses")
-      )
-    )
-  )
 
 # COMMAND ----------
 
@@ -523,9 +428,7 @@ def col_subnat_boost_silver_from_raw():
 
 @dlt.table(name='col_boost_gold')
 def col_boost_gold():
-  return(dlt.read('col_central_boost_silver_from_raw')
-    .select("*", col('admin1').alias('admin2'))
-    .drop("admin1")
+  return(dlt.read('col_central_gold')
     .withColumn('country_name', lit(COUNTRY))
     .withColumn('admin0', lit('Central'))
     .withColumn('admin1', lit('Central Scope'))
@@ -540,8 +443,8 @@ def col_boost_gold():
             'func_sub',
             'econ',
             'econ_sub',
-            col('ApropiacionDefinitiva').alias('approved'),
-            col('Pago').alias('executed'))
+            'approved',
+            'executed')
     .union(dlt.read('col_subnat_boost_silver_from_raw')
       .withColumn('country_name', lit(COUNTRY))
       .withColumn('revised', lit(None))

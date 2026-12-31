@@ -5,6 +5,7 @@
 
 import os
 import re
+import unicodedata
 from glob import glob
 from pathlib import Path
 
@@ -16,26 +17,41 @@ COUNTRY = 'Colombia'
 # Snapshots written by download_datos_gov_co.py
 DATOS_DIR = 'datos_gov_co'
 
-# PGN tipo de gasto → econ1, and (tipo, detalle) → econ2, in the Cuadro No. 7 wording that
-# transform_load_raw_dlt.py's BOOST mapping matches on. Debt sat under Funcionamiento there.
-ECON1_BY_TYPE = {'A': 'Funcionamiento', 'B': 'Funcionamiento', 'C': 'Inversion'}
-ECON2_BY_TYPE_DETAIL = {
-    ('A', '01'): 'Gastos de Personal',
-    ('A', '02'): 'Adquisición de Bienes y Servicios',
-    ('A', '03'): 'Transferencias',
-    ('A', '04'): 'Transferencias',
-    ('A', '05'): 'Gastos de Comercialización y Producción',
-    ('A', '06'): 'Adquisición de Activos Financieros',
-    ('A', '07'): 'Disminución de Pasivos',
-    ('A', '08'): 'Gastos por Tributos, Multas, Sanciones e Intereses de Mora',
-    ('B', '09'): 'Servicio de la Deuda Pública Externa',
-    ('B', '10'): 'Servicio de la Deuda Pública Interna',
-}
-INVESTMENT_ECON2 = 'A-Inversión'
+# PGN tipo de gasto and, under Funcionamiento and debt, detalle codes
+FUNCIONAMIENTO, DEBT, INVESTMENT = 'A', 'B', 'C'
+PERSONNEL, GOODS_AND_SERVICES, CURRENT_TRANSFERS, CAPITAL_TRANSFERS = '01', '02', '03', '04'
+COMMERCIALISATION, FINANCIAL_ASSETS = '05', '06'
+KNOWN_DETAILS = {FUNCIONAMIENTO: {'01', '02', '03', '04', '05', '06', '07', '08'}, DEBT: {'09', '10'}}
 # The portal repeats the parent's name under this code when a budget line has no deeper level
 NO_LEVEL = 'CD'
-CENTRAL_COLUMNS = ['year', 'func1', 'admin1', 'econ1', 'econ2', 'econ3',
-                   'ApropiacionDefinitiva', 'Compromiso', 'Obligacion', 'Pago']
+
+# Lines left out of BOOST spending: SGP participations for education and health are counted in
+# subnational spending, and buying financial assets isn't expenditure
+SGP_LINES = {'A-03-03-05-001', 'A-03-03-05-002'}
+SOCIAL_ASSISTANCE_LINE = 'A-03-03-04-052'
+JUDICIARY_SECTORS = {'RAMA JUDICIAL', 'JUSTICIA Y DEL DERECHO'}
+PUBLIC_SAFETY_ENTITIES = ('151100', '151201', '151600', '160101', '160102')
+# Pension and social security funds; they sit in the health sector, so this goes before FUNC_BY_SECTOR's Health
+SOCIAL_PROTECTION_ENTITIES = ('1912', '1913', '1914')
+FUNC_BY_SECTOR = {
+    'DEFENSA Y POLICIA': 'Defence',
+    'AGRICULTURA Y DESARROLLO RURAL': 'Economic affairs',
+    'TRANSPORTE': 'Economic affairs',
+    'MINAS Y ENERGIA': 'Economic affairs',
+    'TECNOLOGIAS DE LA INFORMACION Y LAS COMUNICACIONES': 'Economic affairs',
+    'COMERCIO, INDUSTRIA Y TURISMO': 'Economic affairs',
+    'EMPLEO PUBLICO': 'Economic affairs',
+    'AMBIENTE Y DESARROLLO SOSTENIBLE': 'Environmental protection',
+    'VIVIENDA, CIUDAD Y TERRITORIO': 'Housing and community amenities',
+    'SALUD Y PROTECCION SOCIAL': 'Health',
+    'CULTURA': 'Recreation, culture and religion',
+    'DEPORTE Y RECREACION': 'Recreation, culture and religion',
+    'EDUCACION': 'Education',
+}
+SECTOR_FUNCS_BEFORE_SOCIAL_PROTECTION = {'Defence', 'Economic affairs', 'Environmental protection',
+                                         'Housing and community amenities'}
+CENTRAL_COLUMNS = ['year', 'sector', 'admin2', 'concept_code', 'concept_name', 'func', 'func_sub', 'econ', 'econ_sub',
+                   'approved', 'commitments', 'obligations', 'executed']
 
 # transform_load_raw_dlt.py reads subnational 2021+ in the CUIPO workbooks' column names
 SUBNATIONAL_COLUMNS = {
@@ -47,11 +63,50 @@ SUBNATIONAL_COLUMNS = {
 }
 
 
-def budget_line(detail, level, fourth, fifth, names):
-    """Cuadro No. 7's line label, e.g. '03-03-01-999- OTRAS TRANSFERENCIAS' or '03-10--- SENTENCIAS'."""
-    codes = [c if c != NO_LEVEL else '' for c in (detail, level, fourth, fifth)]
-    name = next(n for c, n in zip(reversed(codes), reversed(names)) if c)
-    return f"{'-'.join(codes)}- {name}"
+def unaccent(s):
+    return unicodedata.normalize('NFKD', s).encode('ascii', 'ignore').decode().upper().strip()
+
+
+def central_func_sub(sector, entity_code):
+    if sector in JUDICIARY_SECTORS:
+        return 'Judiciary'
+    if entity_code.startswith(PUBLIC_SAFETY_ENTITIES):
+        return 'Public Safety'
+    return None
+
+
+def central_func(sector, entity_code, func_sub):
+    if func_sub:
+        return 'Public order and safety'
+    func = FUNC_BY_SECTOR.get(sector)
+    if func in SECTOR_FUNCS_BEFORE_SOCIAL_PROTECTION:
+        return func
+    if entity_code.startswith(SOCIAL_PROTECTION_ENTITIES):
+        return 'Social protection'
+    return func or 'General public services'
+
+
+def central_econ(kind, detail, line, entity, line_name):
+    """(econ, econ_sub) for a PGN line."""
+    pension = 'PENSIONES' in unaccent(entity) or '(DE PENSIONES)' in unaccent(line_name)
+    subsidy = 'SUBSIDIO' in unaccent(line_name)
+    is_transfer = kind == FUNCIONAMIENTO and detail in (CURRENT_TRANSFERS, CAPITAL_TRANSFERS)
+    econ_sub = ('Pensions' if pension and is_transfer
+                else 'Social Assistance' if line.startswith(SOCIAL_ASSISTANCE_LINE) else None)
+    if kind == INVESTMENT:
+        return 'Capital expenditures', econ_sub
+    if econ_sub:
+        return 'Social benefits', econ_sub
+    if kind == FUNCIONAMIENTO and detail == PERSONNEL:
+        return 'Wage bill', None
+    if kind == FUNCIONAMIENTO and detail in (GOODS_AND_SERVICES, COMMERCIALISATION) and not pension:
+        return 'Goods and services', None
+    if subsidy and not pension:
+        return 'Subsidies', None
+    if kind == DEBT:
+        return 'Interest on debt', None
+    # Colombia has no "Other grants and transfers"
+    return 'Other expenses', None
 
 
 def read_pgn_expenditure(path):
@@ -59,29 +114,40 @@ def read_pgn_expenditure(path):
     year = int(raw.anio.iloc[0])
     assert ((raw.anio.astype(int) == year) & (raw.nombremes == 'Diciembre') & (raw.vigencia == 'VigenciaActual')).all(), \
         f'{path}: expected current-year December rows for a single year'
-    unknown = {(t, d) for t, d in zip(raw.codigotipogasto, raw.codigodetallegasto)
-               if t not in ECON1_BY_TYPE or (t != 'C' and (t, d) not in ECON2_BY_TYPE_DETAIL)}
+    unknown = {(k, d) for k, d in zip(raw.codigotipogasto, raw.codigodetallegasto)
+               if k != INVESTMENT and d not in KNOWN_DETAILS.get(k, set())}
     if unknown:
         raise ValueError(f'Unmapped central expense type/detail in {year}: {sorted(unknown)}')
 
+    levels = list(zip(raw.codigodetallegasto, raw.codigonivelrubrogasto, raw.codigocuartonivel, raw.codigoquintonivel))
+    names = list(zip(raw.nombredetallegasto, raw.nombrenivelrubrogasto, raw.nombrecuartonivel, raw.nombrequintonivel))
     df = pd.DataFrame({
         'year': year,
-        'func1': raw.sector,
-        'admin1': raw.codigoentidad.str.replace('-', '') + ' ' + raw.nombreentidad.str.strip(),
-        'econ1': raw.codigotipogasto.map(ECON1_BY_TYPE),
-        'econ2': [ECON2_BY_TYPE_DETAIL.get((t, d), INVESTMENT_ECON2) for t, d in zip(raw.codigotipogasto, raw.codigodetallegasto)],
-        'econ3': [budget_line(*codes, names) for codes, names in zip(
-            zip(raw.codigodetallegasto, raw.codigonivelrubrogasto, raw.codigocuartonivel, raw.codigoquintonivel),
-            zip(raw.nombredetallegasto, raw.nombrenivelrubrogasto, raw.nombrecuartonivel, raw.nombrequintonivel))],
-        'ApropiacionDefinitiva': pd.to_numeric(raw.apropiacionvigente),
-        'Compromiso': pd.to_numeric(raw.compromisos),
-        'Obligacion': pd.to_numeric(raw.obligaciones),
-        'Pago': pd.to_numeric(raw.pagos),
+        'sector': raw.sector.map(unaccent),
+        'entity_code': raw.codigoentidad.str.replace('-', ''),
+        'entity': raw.nombreentidad.str.strip(),
+        'kind': raw.codigotipogasto,
+        'detail': raw.codigodetallegasto,
+        'concept_code': ['-'.join([k] + [c for c in codes if c != NO_LEVEL]) for k, codes in zip(raw.codigotipogasto, levels)],
+        'concept_name': [next(n for c, n in zip(reversed(codes), reversed(ns)) if c != NO_LEVEL).strip()
+                         for codes, ns in zip(levels, names)],
+        'approved': pd.to_numeric(raw.apropiacionvigente),
+        'commitments': pd.to_numeric(raw.compromisos),
+        'obligations': pd.to_numeric(raw.obligaciones),
+        'executed': pd.to_numeric(raw.pagos),
     })
+    df = df[~((df.kind == FUNCIONAMIENTO) & (df.detail == FINANCIAL_ASSETS)) & ~df.concept_code.isin(SGP_LINES)]
+    df['admin2'] = df.entity_code + ' ' + df.entity
+    df['func_sub'] = [central_func_sub(s, e) for s, e in zip(df.sector, df.entity_code)]
+    df['func'] = [central_func(s, e, f) for s, e, f in zip(df.sector, df.entity_code, df.func_sub)]
+    df[['econ', 'econ_sub']] = pd.DataFrame(
+        [central_econ(k, d, c, e, n) for k, d, c, e, n in zip(df.kind, df.detail, df.concept_code, df.entity, df.concept_name)],
+        index=df.index)
     # Lines repeat per funding source, situación de fondos and recurso presupuestal
-    out = df.groupby(CENTRAL_COLUMNS[:6], as_index=False)[CENTRAL_COLUMNS[6:]].sum()
-    assert abs(out.Pago.sum() - df.Pago.sum()) < 1, f'{year}: lines do not sum to the source'
-    return out
+    keys = CENTRAL_COLUMNS[:9]
+    out = df.groupby(keys, as_index=False, dropna=False)[CENTRAL_COLUMNS[9:]].sum()
+    assert abs(out.executed.sum() - df.executed.sum()) < 1, f'{year}: lines do not sum to the source'
+    return out[CENTRAL_COLUMNS]
 
 
 def read_cuipo_expenditure(path, year):
