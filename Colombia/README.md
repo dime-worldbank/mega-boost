@@ -85,7 +85,6 @@ uncategorised.
    `Workspace/raw_microdata_csv/Colombia/`:
    - `revenue_central_{year}.csv`
    - `revenue_subnational_{year}.csv`
-   - `revenue_subnational_root_{year}.csv`: each entity's root-row totals, used for checks
 3. **Transform** (`transform_load_revenue_dlt.py`, DLT, in the Colombia pipeline). It loads the
    CSVs, adds geography for subnational rows, and builds:
    - `col_rev_central_bronze`, `col_rev_subnat_bronze`
@@ -122,7 +121,6 @@ econ_rev, econ_rev_sub, exclude_from_total, approved, executed`.
   - subnational line items equal root rows per year, within 0.01%;
   - every CUIPO year has both snapshots, and workbook header layouts are recognised.
 - **DLT `col_rev_quality` (`expect_or_fail`):**
-  - per year, subnational executed equals the root rows, within 0.01%;
   - every subnational row has a department.
 
 ### Sources by year

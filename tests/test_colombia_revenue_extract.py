@@ -295,16 +295,13 @@ class ColombiaRevenueExtractTest(unittest.TestCase):
         self.assertEqual(df.loc["TI.A.1.3", ["approved", "executed"]].tolist(), [80, 70])  # Total Ingresos, not Recaudo (60)
         self.assertNotIn("VAL", df.index)
         self.assertNotIn("TI", df.index)
-        root = self.out("revenue_subnational_root_2020.csv")
-        self.assertEqual(root.executed.tolist(), [100])
-        self.assertEqual(root.year.tolist(), [2020])
 
     def test_subnational_golden_2020_2024(self):
         # The 2024 goldens predate the snapshots: built from the 2024 workbooks with the same values
         self.write_subnat([fut_file(2020)])
         self.write_cuipo(2024)
         self.run_nb()
-        for name in ["revenue_subnational_2020.csv", "revenue_subnational_2024.csv", "revenue_subnational_root_2024.csv"]:
+        for name in ["revenue_subnational_2020.csv", "revenue_subnational_2024.csv"]:
             self.assert_golden(name)
         df = self.out("revenue_subnational_2024.csv").set_index("concept_code")
         predial = df.loc["1.1.01.01.200"]
@@ -322,7 +319,6 @@ class ColombiaRevenueExtractTest(unittest.TestCase):
         self.run_nb()
         df = self.out("revenue_subnational_2021.csv")
         self.assertEqual(df.codigo_fut.astype(str).unique().tolist(), ["110505000"])
-        self.assertEqual(self.out("revenue_subnational_root_2021.csv").codigo_fut.astype(str).tolist(), ["110505000"])
 
     def test_root_gap_over_tolerance_fails(self):
         name, sheets = cuipo_files(2024, 2022)[0]
