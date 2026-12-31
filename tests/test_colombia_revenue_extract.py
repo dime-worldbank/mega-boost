@@ -1,6 +1,6 @@
 """Integration tests for Colombia/extract_revenue_to_csv: run the notebook end to end against
-fixture inputs shaped like the real MinHacienda / FUT / CUIPO files and compare each produced
-CSV to a committed golden file. All fixture values are synthetic.
+fixture inputs shaped like the real datos.gov.co snapshots and FUT / CUIPO workbooks, and compare
+each produced CSV to a committed golden file. All fixture values are synthetic.
 
 Set WRITE_GOLDEN=1 to (re)generate the golden CSVs after an intentional change.
 """
@@ -20,75 +20,63 @@ FIXTURES = os.path.join(REPO_ROOT, "tests", "fixtures", "colombia")
 TMP = os.path.join(REPO_ROOT, "tests", ".fixtures_tmp", "col")
 INPUT_ROOT = os.path.join(TMP, "input")
 OUT_DIR = os.path.join(TMP, "out")
-CENTRAL_DIR = os.path.join(INPUT_ROOT, "Colombia", "central", "revenues")
 AUX_DIR = os.path.join(INPUT_ROOT, "Colombia", "auxiliary")
+DATOS_DIR = os.path.join(INPUT_ROOT, "Colombia", "datos_gov_co")
 SUBNAT_DIR = os.path.join(INPUT_ROOT, "Colombia", "subnational", "ingresos")
 WRITE_GOLDEN = os.environ.get("WRITE_GOLDEN") == "1"
 
-
-def cuadro(title, year, rows, approved_hdr="Definitivo", executed_hdr="Recaudo", concepto_row=0):
-    """A sheet in the MinHacienda Cuadros layout: title block, two-row header, values in
-    cols 3 (approved) and 4 (executed), in miles de millones, then footer notes.
-    concepto_row=1 puts "Concepto" on the second header row, as 2025's C1 does."""
-    concepto = ["Concepto", None] if concepto_row == 0 else [None, "Concepto"]
-    return [
-        [None] * 7, [None] * 7, [None] * 7, [None] * 7,
-        [title], [f"Acumulado al mes de diciembre de {year}"], ["Miles de millones de pesos"], [None] * 7,
-        [concepto[0], "Aforo", None, None, executed_hdr, "Aforo menos Recaudo", "Porcentaje"],
-        [concepto[1], "Inicial", "Modificación", approved_hdr, None, None, None],
-        [None, "(1)", "(2)", "(3)=(1+2)", "(4)", "(5)=(3-4)", "(6)=(4/3)"],
-        *[[label, a, 0, a, e, a - e, None] for label, a, e in rows],
-        ["Fuente: Ministerio de Hacienda y Crédito Público.", None, None, None, None, None, None],
-        ["Nota 1/: Clasificación impuestos indirectos", None, None, None, None, None, None],
-    ]
-
-
-def cuadros_workbook(year, extra_c2=(), **hdr):
-    c2 = [
-        ("Ingresos Tributarios", 151.5, 131.5),
-        ("Impuestos Directos", 101.5, 91.5),
-        ("Impuesto sobre la Renta y Complementarios", 100, 90),
-        ("Impuesto simple", 1.5, 1.5),
-        ("Impuestos Indirectos internos", 50, 40),
-        ("Impuesto Sobre las Ventas 1/", 50, 40),
-        *extra_c2,
-        ("Ingresos No Tributarios", 2, 2),
-        ("Otras Tasas, Multas y Otras Contribuciones", 2, 2),
-    ]
-    total_c2 = sum(a for label, a, e in c2 if label in ("Ingresos Tributarios", "Ingresos No Tributarios")) + sum(a for _, a, _ in extra_c2)
-    total_c2_e = sum(e for label, a, e in c2 if label in ("Ingresos Tributarios", "Ingresos No Tributarios")) + sum(e for _, _, e in extra_c2)
-    return {
-        "C1 Total ingresos": cuadro("Cuadro No. 1.", year, [
-            ("Ingresos del Presupuesto Nacional", 169.5, 147.5),
-            ("Ingresos Corrientes de la Nación", 153.5, 133.5),
-            ("Recursos de Capital de la Nación", 11, 9),
-            ("Ingresos de los Establecimientos Públicos", 4, 3.5),
-            ("Ingresos Corrientes", 3, 2.5),
-            ("Recursos de Capital", 1, 1),
-            ("TOTAL INGRESOS DEL PGN", 173.5, 151),
-        ], **hdr),
-        "C2 Ingreso cte": cuadro("Cuadro No. 2.", year, c2 + [("TOTAL INGRESOS CORRIENTES DE LA NACIÓN", total_c2, total_c2_e)], **hdr),
-        "C3 Capital": cuadro("Cuadro No. 3.", year, [
-            ("Recursos de crédito interno", 10, 8),
-            ("Excedentes financieros", 1, 1),
-            ("TOTAL RECURSOS DE CAPITAL DE LA NACIÓN", 11, 9),
-        ], **hdr),
-        "C4 FE": cuadro("Cuadro No. 4.", year, [
-            ("Fondo de recursos SOAT y FONSAT", 2, 1.5),
-            ("TOTAL FONDOS ESPECIALES DE LA NACIÓN", 2, 1.5),
-        ], **hdr),
-        "C5 CP": cuadro("Cuadro No. 5.", year, [
-            ("Fondo de Prestaciones Sociales del Magisterio", 3, 3.5),
-            ("TOTAL CONTRIBUCIONES PARAFISCALES DE LA NACIÓN", 3, 3.5),
-        ], **hdr),
-    }
+CORRIENTES = ("1", "INGRESOS CORRIENTES DE LA NACIÓN")
+CAPITAL = ("2", "RECURSOS DE CAPITAL DE LA NACIÓN")
+EP = ("3", "RECURSOS PROPIOS DE ESTABLECIMIENTOS PÚBLICOS")
+FONDOS = ("6", "FONDOS ESPECIALES DE LA NACIÓN")
+# (block, codigorubro, nivel 5, nivel 6, rubro, aforo vigente, recaudo neto), in pesos
+PGN_LINES = [
+    (CORRIENTES, "1-0-00-1-01-1-01", "INGRESOS TRIBUTARIOS", "IMPUESTOS DIRECTOS", "IMPUESTO SOBRE LA RENTA Y COMPLEMENTARIOS", 100, 90),
+    (CORRIENTES, "1-0-00-1-01-2-01", "INGRESOS TRIBUTARIOS", "IMPUESTOS INDIRECTOS", "IMPUESTO SOBRE ADUANAS Y RECARGOS", 40, 50),
+    (CORRIENTES, "1-0-00-1-01-2-02", "INGRESOS TRIBUTARIOS", "IMPUESTOS INDIRECTOS", "IMPUESTO SOBRE LAS VENTAS", 60, 70),
+    (CORRIENTES, "1-0-00-1-01-2-06", "INGRESOS TRIBUTARIOS", "IMPUESTOS INDIRECTOS", "GRAVAMEN A LOS MOVIMIENTOS FINANCIEROS", 10, 12),
+    (CORRIENTES, "1-0-00-1-01-2-08", "INGRESOS TRIBUTARIOS", "IMPUESTOS INDIRECTOS", "IMPUESTO NACIONAL AL CONSUMO", 5, 6),
+    (CAPITAL, "2-0-00-2-02", "EXCEDENTES FINANCIEROS", "EXCEDENTES FINANCIEROS", "EXCEDENTES FINANCIEROS", 3, 4),
+    (CAPITAL, "2-0-00-2-06-2", "RECURSOS DE CRÉDITO EXTERNO", "INVERSIONISTAS", "INVERSIONISTAS", 20, 18),
+    (CAPITAL, "2-0-00-2-07", "RECURSOS DE CRÉDITO INTERNO", "RECURSOS DE CRÉDITO INTERNO", "RECURSOS DE CRÉDITO INTERNO", 30, 25),
+    (EP, "3-1-01-1-02-2", "INGRESOS NO TRIBUTARIOS", "TASAS Y DERECHOS ADMINISTRATIVOS", "TASAS Y DERECHOS ADMINISTRATIVOS", 8, 7),
+    (EP, "3-1-01-2-07", "RECURSOS DE CRÉDITO INTERNO", "RECURSOS DE CRÉDITO INTERNO", "RECURSOS DE CRÉDITO INTERNO", 2, 1),
+    (FONDOS, "6-0-21", "FONDO DE RECURSOS SOAT Y FONSAT", "FONDO DE RECURSOS SOAT Y FONSAT", "FONDO DE RECURSOS SOAT Y FONSAT", 4, 3),
+    (FONDOS, "6-0-88", "FONDO SOBRETASA AL ACPM (LEY 488/98)", "FONDO SOBRETASA AL ACPM (LEY 488/98)", "FONDO SOBRETASA AL ACPM (LEY 488/98)", 2, 2),
+]
 
 
-FROZEN = pd.DataFrame([
-    [2022, "Central", "1.1 Ingresos Corrientes", "01 Ingresos Tributarios", "1 Impuestos Directos", "01 Impuesto Sobre La Renta Y Complementarios", 80, 95],
-    [2022, "Central", "1.1 Ingresos Corrientes", "01 Ingresos Tributarios", "2 Impuestos Indirectos", "14 Impuesto Naclonal Al Carbono", 5, 4],
-    [2022, "Central", "1.2 Recursos De Capital", "03 Recursos Oe Capital De La Nacion", None, None, 70, 73],
-], columns=["year", "admin0", "econ1", "econ2", "econ3", "econ4", "approved", "executed"])
+def pgn_snapshot(year, lines=PGN_LINES):
+    """pgn_ingresos_{year}.csv as download_datos_gov_co.py writes it. Each line repeats once more with
+    zero amounts, as the portal splits lines by funding source and situación de fondos."""
+    rows = []
+    for (niveluno, nombreniveluno), code, nivel5, nivel6, rubro, aforo, recaudo in lines:
+        for a, r in ((aforo, recaudo), (0, 0)):
+            rows.append({"anio": year, "numeromes": 12, "nombremes": "Diciembre", "codigorubro": code, "nombrerubro": rubro,
+                         "niveluno": niveluno, "nombreniveluno": nombreniveluno, "nombrenivelcinco": nivel5,
+                         "nombrenivelseis": nivel6, "nombrefuente": "Nación", "nombresituacion": "CSF",
+                         "aforoinicial": a, "aforovigente": a, "recaudoefectivoacumuladoneto": r})
+    return pd.DataFrame(rows)
+
+
+def cuipo_snapshots(year, ejec=None, prog=None, entity=("110505000", "Antioquia"), shifted=True):
+    """cuipo_ingresos_{ejecucion,programacion}_{year}.csv. shifted=True reproduces the portal's
+    programación layout, whose values sit one column off the header."""
+    code, name = entity
+    ejec_rows = [{"periodo": f"{year}1201", "codigo_entidad": code, "nombre_entidad": name, "cuenta": c,
+                  "nombre_cuenta": n, "ambito_codigo": "A438", "ambito_nombre": "Departamentos", "total_recaudo": v}
+                 for c, n, v in ejec or EJEC]
+    if shifted:
+        prog_rows = [{"periodo": f"{year}1201", "codigo_entidad": code, "nombre_entidad": name, "ambito_codigo": c,
+                      "ambito_nombre": n, "cuenta": "A438", "nombre_cuenta": "Departamentos", "cod_detalle_sectorial": v,
+                      "nom_detalle_sectorial": v, "presupuesto_inicial": 0, "presupuesto_definitivo": "NO APLICA"}
+                     for c, n, v in prog or PROG]
+    else:
+        prog_rows = [{"periodo": f"{year}1201", "codigo_entidad": code, "nombre_entidad": name, "ambito_codigo": "A438",
+                      "ambito_nombre": "Departamentos", "cuenta": c, "nombre_cuenta": n, "cod_detalle_sectorial": 0,
+                      "nom_detalle_sectorial": "NO APLICA", "presupuesto_inicial": v, "presupuesto_definitivo": v}
+                     for c, n, v in prog or PROG]
+    return pd.DataFrame(ejec_rows), pd.DataFrame(prog_rows)
 
 
 # One entity: 1.1.01.01.200 repeats (CUIPO splits by financing source); 1.1.02.03.001 is approved only.
@@ -140,28 +128,31 @@ def fut_file(year):
         ["216605266", "ENVIGADO", "05", "ANTIOQUIA", "05266", "ENVIGADO", c, n, d, d, r, t - r, t] for c, n, r, t, d in rows]]}
 
 
-def cuadros_path(year):
-    return os.path.join(CENTRAL_DIR, f"CUADROS EJECUCION INGRESOS PGN DICIEMBRE {year}.xlsx")
-
-
 class ColombiaRevenueExtractTest(unittest.TestCase):
     def setUp(self):
         shutil.rmtree(TMP, ignore_errors=True)
-        os.makedirs(CENTRAL_DIR)
-        os.makedirs(AUX_DIR)
-        os.makedirs(SUBNAT_DIR)
-        FROZEN.to_csv(os.path.join(AUX_DIR, "central_revenue_2019_2022.csv"), index=False)
-        shutil.copy(os.path.join(FIXTURES, "central_revenue_lines.csv"), AUX_DIR)
+        for d in (AUX_DIR, DATOS_DIR, SUBNAT_DIR):
+            os.makedirs(d)
+        for name in ("pgn_revenue_lines.csv", "customs_tariff_shares.csv"):
+            shutil.copy(os.path.join(FIXTURES, name), AUX_DIR)
 
     def write_subnat(self, files):
         for name, sheets in files:
             write_workbook(os.path.join(SUBNAT_DIR, name), sheets)
 
+    def write_pgn(self, year, lines=PGN_LINES):
+        pgn_snapshot(year, lines).to_csv(os.path.join(DATOS_DIR, f"pgn_ingresos_{year}.csv"), index=False)
+
+    def write_cuipo(self, year, **kwargs):
+        ejec, prog = cuipo_snapshots(year, **kwargs)
+        ejec.to_csv(os.path.join(DATOS_DIR, f"cuipo_ingresos_ejecucion_{year}.csv"), index=False)
+        prog.to_csv(os.path.join(DATOS_DIR, f"cuipo_ingresos_programacion_{year}.csv"), index=False)
+
     def run_nb(self, cwd=NB_DIR):
         return run_script(NB, env={"RAW_INPUT_DIR": INPUT_ROOT, "OUTPUT_DIR": OUT_DIR}, cwd=cwd)
 
     def out(self, name):
-        return pd.read_csv(os.path.join(OUT_DIR, name))
+        return pd.read_csv(os.path.join(OUT_DIR, name), dtype={"codigo_fut": str})
 
     def assert_golden(self, name):
         produced = os.path.join(OUT_DIR, name)
@@ -170,129 +161,128 @@ class ColombiaRevenueExtractTest(unittest.TestCase):
             shutil.copy(produced, golden)
         pd.testing.assert_frame_equal(pd.read_csv(produced), pd.read_csv(golden))
 
-    def test_central_cuadros_golden(self):
-        write_workbook(cuadros_path(2024), cuadros_workbook(2024))
+    def test_central_golden(self):
+        self.write_pgn(2024)
         self.run_nb()
         self.assert_golden("revenue_central_2024.csv")
         df = self.out("revenue_central_2024.csv")
-        self.assertEqual(
-            set(df[df.econ1 == "Ingresos de los Establecimientos Públicos"].econ4),
-            {"Ingresos Corrientes", "Recursos de Capital"})
-        self.assertFalse(df.econ4.isin(["Ingresos Corrientes de la Nación", "Recursos de Capital de la Nación", "TOTAL INGRESOS DEL PGN"]).any())
-        self.assertAlmostEqual(df.executed.sum(), 151e9)  # C1 TOTAL INGRESOS DEL PGN
+        self.assertAlmostEqual(df.executed.sum(), sum(l[-1] for l in PGN_LINES))  # zero-amount repeats summed away
+        self.assertEqual(df.concept_code.value_counts()["1-0-00-1-01-2-01"], 2)  # customs and its import VAT
 
-    def test_unmapped_central_label_fails(self):
-        write_workbook(cuadros_path(2024), cuadros_workbook(2024, extra_c2=[("Impuesto Nuevo de Prueba", 1, 1)]))
-        with self.assertRaises(AssertionError) as ctx:
-            self.run_nb()
-        self.assertIn("Unmapped central revenue line in C2: impuesto nuevo de prueba", str(ctx.exception))
-
-    def test_central_units_and_columns(self):
-        write_workbook(cuadros_path(2024), cuadros_workbook(2024))
-        write_workbook(cuadros_path(2025), cuadros_workbook(2025, approved_hdr="Vigente", executed_hdr="Recaudo Neto"))
-        self.run_nb()
-        d24, d25 = self.out("revenue_central_2024.csv"), self.out("revenue_central_2025.csv")
-        simple = d24[d24.econ4 == "Impuesto simple"].iloc[0]
-        self.assertEqual(simple.executed, 1.5e9)
-        self.assertEqual(simple.approved, 1.5e9)
-        renta = d24[d24.econ4 == "Impuesto sobre la Renta y Complementarios"].iloc[0]
-        self.assertEqual((renta.approved, renta.executed), (100e9, 90e9))
-        pd.testing.assert_frame_equal(d24.drop(columns="year"), d25.drop(columns="year"))
-
-    def test_central_concepto_on_second_header_row(self):
-        wb = cuadros_workbook(2025)
-        wb["C1 Total ingresos"] = cuadro("Cuadro No. 1.", 2025, [
-            ("Ingresos del Presupuesto Nacional", 169.5, 147.5),
-            ("Ingresos de los Establecimientos Públicos", 4, 3.5),
-            ("Ingresos Corrientes", 3, 2.5),
-            ("Recursos de Capital", 1, 1),
-            ("TOTAL INGRESOS DEL PGN", 173.5, 151),
-        ], approved_hdr="Vigente", executed_hdr="Recaudo Neto", concepto_row=1)
-        write_workbook(cuadros_path(2025), wb)
-        self.run_nb()
-        df = self.out("revenue_central_2025.csv")
-        self.assertAlmostEqual(df.executed.sum(), 151e9)
-
-    def test_central_categories_and_hierarchy(self):
-        write_workbook(cuadros_path(2024), cuadros_workbook(2024))
+    def test_central_hierarchy(self):
+        self.write_pgn(2024)
         self.run_nb()
         df = self.out("revenue_central_2024.csv").set_index("econ4")
-        self.assertEqual(df.loc["Impuesto Sobre las Ventas", "econ_rev"], "VAT")
-        self.assertEqual(df.loc["Impuesto Sobre las Ventas", "econ3"], "Impuestos Indirectos Internos")
-        self.assertEqual(df.loc["Impuesto simple", ["econ1", "econ2", "econ3", "econ_rev"]].tolist(),
-                         ["Ingresos Corrientes", "Ingresos Tributarios", "Impuestos Directos", "Income Tax"])
-        self.assertEqual(df.loc["Otras Tasas, Multas y Otras Contribuciones", "econ2"], "Ingresos No Tributarios")
-        self.assertTrue(pd.isna(df.loc["Otras Tasas, Multas y Otras Contribuciones", "econ3"]))
-        self.assertEqual(df.loc["Recursos de crédito interno", "econ1"], "Recursos de Capital")
-        self.assertTrue(df.loc["Recursos de crédito interno", "exclude_from_total"])
-        self.assertFalse(df.drop(index="Recursos de crédito interno").exclude_from_total.any())
+        self.assertEqual(df.loc["IMPUESTO SOBRE LA RENTA Y COMPLEMENTARIOS", ["econ1", "econ2", "econ3"]].tolist(),
+                         ["INGRESOS CORRIENTES DE LA NACIÓN", "INGRESOS TRIBUTARIOS", "IMPUESTOS DIRECTOS"])
+        # Levels repeating the line or its parent are dropped
+        self.assertTrue(df.loc["FONDO DE RECURSOS SOAT Y FONSAT", ["econ2", "econ3"]].isna().all())
+        self.assertEqual(df.loc["INVERSIONISTAS", "econ2"], "RECURSOS DE CRÉDITO EXTERNO")
+        self.assertTrue(pd.isna(df.loc["INVERSIONISTAS", "econ3"]))
 
-    def test_central_keyword_rules(self):
-        wb = cuadros_workbook(2025, extra_c2=[("Impuesto Nacional al Consumo", 1, 1), ("Impuesto a la Riqueza", 1, 1)])
-        wb["C4 FE"] = cuadro("Cuadro No. 4.", 2025, [
-            ("Fondo de recursos SOAT y FONSAT", 2, 1.5),
-            ("Fondo sobretasa al ACPM (Ley 488/98)", 1, 1),
-            ("Fondo subsidio sobretasa Gasolina Ley 488/98", 1, 1),
-            ("Fondo Especial para el Recaudo por Multas y Cobro Coactivo (Art. 6 Ley 2197 de 2022)", 1, 1),
-            ("Fondo para la Promoción del Patrimonio, la Cultura, las Artes y la Creatividad", 1, 1),
-            ("TOTAL FONDOS ESPECIALES DE LA NACIÓN", 6, 5.5),
-        ])
-        write_workbook(cuadros_path(2025), wb)
+    def test_customs_split_by_tariff_share(self):
+        self.write_pgn(2024)
         self.run_nb()
-        df = self.out("revenue_central_2025.csv").set_index("econ4")[["econ_rev", "econ_rev_sub"]].fillna("")
-        self.assertEqual(df.loc["Impuesto Nacional al Consumo"].tolist(), ["Excises", ""])
-        self.assertEqual(df.loc["Impuesto a la Riqueza"].tolist(), ["Property Taxes", ""])
-        self.assertEqual(df.loc["Fondo sobretasa al ACPM (Ley 488/98)"].tolist(), ["Excises", "Excises (Fuels)"])
-        self.assertEqual(df.loc["Fondo subsidio sobretasa Gasolina Ley 488/98"].tolist(), ["Excises", "Excises (Fuels)"])
-        self.assertEqual(df.loc["Fondo Especial para el Recaudo por Multas y Cobro Coactivo (Art. 6 Ley 2197 de 2022)"].tolist(),
-                         ["Permits and Fees", ""])
-        self.assertEqual(df.loc["Fondo para la Promoción del Patrimonio, la Cultura, las Artes y la Creatividad"].tolist(), ["", ""])
-        self.assertEqual(df.loc["Fondo de recursos SOAT y FONSAT"].tolist(), ["", ""])
+        df = self.out("revenue_central_2024.csv").set_index("econ4")
+        customs = df.loc["IMPUESTO SOBRE ADUANAS Y RECARGOS"]
+        vat = df.loc["IMPUESTO SOBRE ADUANAS Y RECARGOS: IVA EXTERNO (ESTIMADO)"]
+        self.assertAlmostEqual(customs.executed, 50 * 0.141187)
+        self.assertAlmostEqual(customs.approved, 40 * 0.130526)
+        self.assertAlmostEqual(customs.executed + vat.executed, 50)
+        self.assertAlmostEqual(customs.approved + vat.approved, 40)
+        self.assertEqual((customs.econ_rev, vat.econ_rev), ("Customs", "VAT"))
 
-    def test_frozen_keyword_rules(self):
-        frozen = pd.DataFrame([
-            [2021, "Central", "1.1 Ingresos Corrientes", "01 Ingresos Tributarios", "2 Impuestos Indirectos", "08 Impuesto Naclonal Al Consumo", 5, 4],
-            [2021, "Central", "1.1 Ingresos Corrientes", "01 Ingresos Tributarios", "1 Impuestos Directos", "08 Impuesto Sobre La Riqueza", 1, 1],
-            [2021, "Central", "1.1 Ingresos Corrientes", "01 Ingresos Tributarios", "1 Impuestos Directos", "11 Impuesto Al Patrimonio (Ley 1943 De 2018)", 1, 1],
-            [2021, "Central", "1.1 Ingresos Corrientes", "01 Ingresos Tributarios", "1 Impuestos Directos", "06 Gravamen A Los Movimientos Financieros", 3, 3],
-        ], columns=FROZEN.columns)
-        frozen.to_csv(os.path.join(AUX_DIR, "central_revenue_2019_2022.csv"), index=False)
-        self.run_nb()
-        df = self.out("revenue_central_2021.csv").set_index("econ4")[["econ_rev", "econ_rev_sub"]].fillna("")
-        self.assertEqual(df.loc["08 Impuesto Nacional Al Consumo"].tolist(), ["Excises", ""])
-        self.assertEqual(df.loc["08 Impuesto Sobre La Riqueza"].tolist(), ["Property Taxes", ""])
-        self.assertEqual(df.loc["11 Impuesto Al Patrimonio (Ley 1943 De 2018)"].tolist(), ["Property Taxes", ""])
-        self.assertEqual(df.loc["06 Gravamen A Los Movimientos Financieros"].tolist(), ["", ""])
+    def test_missing_tariff_share_fails(self):
+        self.write_pgn(2018)
+        with self.assertRaises(AssertionError) as ctx:
+            self.run_nb()
+        self.assertIn("No customs tariff share for 2018", str(ctx.exception))
 
-    def test_frozen_tagged(self):
+    def test_central_borrowing_excluded(self):
+        self.write_pgn(2020)
         self.run_nb()
-        self.assert_golden("revenue_central_2022.csv")
-        df = self.out("revenue_central_2022.csv")
-        carbon = df[df.econ4 == "14 Impuesto Nacional Al Carbono"].iloc[0]
-        self.assertEqual((carbon.econ_rev, carbon.econ_rev_sub), ("Excises", "Excises (Fuels)"))
-        self.assertIn("03 Recursos De Capital De La Nacion", set(df.econ2))
-        self.assertEqual(df[df.econ4 == "01 Impuesto Sobre La Renta Y Complementarios"].econ_rev.iloc[0], "Income Tax")
-        self.assertEqual(df.executed.sum(), 172)
+        df = self.out("revenue_central_2020.csv")
+        excluded = df[df.exclude_from_total]
+        self.assertEqual(set(excluded.concept_code), {"2-0-00-2-06-2", "2-0-00-2-07", "3-1-01-2-07"})
+
+    def test_central_categories(self):
+        self.write_pgn(2024)
+        self.run_nb()
+        df = self.out("revenue_central_2024.csv").set_index("econ4")[["econ_rev", "econ_rev_sub"]].fillna("")
+        self.assertEqual(df.loc["IMPUESTO SOBRE LA RENTA Y COMPLEMENTARIOS"].tolist(), ["Income Tax", ""])
+        self.assertEqual(df.loc["IMPUESTO NACIONAL AL CONSUMO"].tolist(), ["Excises", ""])
+        self.assertEqual(df.loc["GRAVAMEN A LOS MOVIMIENTOS FINANCIEROS"].tolist(), ["", ""])
+        self.assertEqual(df.loc["TASAS Y DERECHOS ADMINISTRATIVOS"].tolist(), ["Permits and Fees", ""])
+        self.assertEqual(df.loc["FONDO SOBRETASA AL ACPM (LEY 488/98)"].tolist(), ["Excises", "Excises (Fuels)"])
+        self.assertEqual(df.loc["FONDO DE RECURSOS SOAT Y FONSAT"].tolist(), ["", ""])
+        self.assertEqual(df.loc["EXCEDENTES FINANCIEROS"].tolist(), ["", ""])
+
+    def test_unmapped_current_revenue_line_fails(self):
+        self.write_pgn(2024, PGN_LINES + [(CORRIENTES, "1-0-00-1-01-2-99", "INGRESOS TRIBUTARIOS", "IMPUESTOS INDIRECTOS",
+                                           "IMPUESTO NUEVO DE PRUEBA", 1, 1)])
+        with self.assertRaises(AssertionError) as ctx:
+            self.run_nb()
+        self.assertIn("Unmapped central revenue line in 2024: impuesto nuevo de prueba", str(ctx.exception))
+
+    def test_unmapped_line_outside_current_revenue_allowed(self):
+        self.write_pgn(2024, PGN_LINES + [(FONDOS, "6-0-99", "FONDO NUEVO", "FONDO NUEVO", "FONDO NUEVO", 1, 1)])
+        self.run_nb()
+        row = self.out("revenue_central_2024.csv").set_index("econ4").loc["FONDO NUEVO"]
+        self.assertTrue(pd.isna(row.econ_rev))
+
+    def test_cuipo_snapshot_matches_workbook_reader(self):
+        self.write_cuipo(2024)
+        self.write_subnat(cuipo_files(2024, 2022))
+        self.run_nb()
+        snapshot = self.out("revenue_subnational_2024.csv").drop(columns="year")
+        workbook = self.out("revenue_subnational_2022.csv").drop(columns="year")
+        pd.testing.assert_frame_equal(snapshot, workbook)
+
+    def test_cuipo_programacion_layouts(self):
+        self.write_cuipo(2024, shifted=True)
+        self.write_cuipo(2025, shifted=False)
+        self.run_nb()
+        pd.testing.assert_frame_equal(self.out("revenue_subnational_2024.csv").drop(columns="year"),
+                                      self.out("revenue_subnational_2025.csv").drop(columns="year"))
+
+    def test_cuipo_snapshot_keeps_nonstandard_codes(self):
+        self.write_cuipo(2024, entity=("923271490", "Tuchín"))
+        self.run_nb()
+        self.assertEqual(self.out("revenue_subnational_2024.csv").codigo_fut.unique().tolist(), ["923271490"])
+
+    def test_workbooks_from_snapshot_years_ignored(self):
+        self.write_cuipo(2023)
+        name, sheets = cuipo_files(2024, 2023)[0]
+        self.write_subnat([(name, sheets)])  # no programación: would fail if it were read
+        self.run_nb()
+        self.assertEqual(self.out("revenue_subnational_2023.csv").codigo_fut.unique().tolist(), ["110505000"])
+
+    def test_cuipo_snapshot_requires_programacion(self):
+        self.write_cuipo(2024)
+        os.remove(os.path.join(DATOS_DIR, "cuipo_ingresos_programacion_2024.csv"))
+        with self.assertRaises(AssertionError) as ctx:
+            self.run_nb()
+        self.assertIn("No CUIPO programación snapshot for 2024", str(ctx.exception))
 
     def test_leaf_filter_and_repeat_sum(self):
-        self.write_subnat(cuipo_files(2024, 2024))
+        self.write_subnat(cuipo_files(2024, 2022))
         self.run_nb()
-        df = self.out("revenue_subnational_2024.csv")
+        df = self.out("revenue_subnational_2022.csv")
         executed = df.dropna(subset=["executed"]).set_index("concept_code").executed.to_dict()
         self.assertEqual(executed, {"1.1.01.01.200": 150, "1.1.01.02.200": 30})
 
     def test_one_sided_concepts_kept(self):
-        self.write_subnat(cuipo_files(2024, 2024))
+        self.write_subnat(cuipo_files(2024, 2022))
         self.run_nb()
-        row = self.out("revenue_subnational_2024.csv").set_index("concept_code").loc["1.1.02.03.001"]
+        row = self.out("revenue_subnational_2022.csv").set_index("concept_code").loc["1.1.02.03.001"]
         self.assertEqual(row.approved, 10)
         self.assertTrue(pd.isna(row.executed))
 
     def test_cuipo_header_variants(self):
-        for style, year in [(2021, 2021), (2022, 2022), (2024, 2024)]:
+        for style, year in [(2021, 2021), (2022, 2022), (2024, 2020)]:
             self.write_subnat(cuipo_files(style, year))
         self.run_nb()
-        frames = [self.out(f"revenue_subnational_{y}.csv").drop(columns="year") for y in (2021, 2022, 2024)]
+        frames = [self.out(f"revenue_subnational_{y}.csv").drop(columns="year") for y in (2021, 2022, 2020)]
         pd.testing.assert_frame_equal(frames[0], frames[1])
         pd.testing.assert_frame_equal(frames[0], frames[2])
         self.assertEqual(frames[0].codigo_fut.astype(str).unique().tolist(), ["110505000"])
@@ -305,14 +295,13 @@ class ColombiaRevenueExtractTest(unittest.TestCase):
         self.assertEqual(df.loc["TI.A.1.3", ["approved", "executed"]].tolist(), [80, 70])  # Total Ingresos, not Recaudo (60)
         self.assertNotIn("VAL", df.index)
         self.assertNotIn("TI", df.index)
-        root = self.out("revenue_subnational_root_2020.csv")
-        self.assertEqual(root.executed.tolist(), [100])
-        self.assertEqual(root.year.tolist(), [2020])
 
     def test_subnational_golden_2020_2024(self):
-        self.write_subnat([fut_file(2020)] + cuipo_files(2024, 2024))
+        # The 2024 goldens predate the snapshots: built from the 2024 workbooks with the same values
+        self.write_subnat([fut_file(2020)])
+        self.write_cuipo(2024)
         self.run_nb()
-        for name in ["revenue_subnational_2020.csv", "revenue_subnational_2024.csv", "revenue_subnational_root_2024.csv"]:
+        for name in ["revenue_subnational_2020.csv", "revenue_subnational_2024.csv"]:
             self.assert_golden(name)
         df = self.out("revenue_subnational_2024.csv").set_index("concept_code")
         predial = df.loc["1.1.01.01.200"]
@@ -330,49 +319,49 @@ class ColombiaRevenueExtractTest(unittest.TestCase):
         self.run_nb()
         df = self.out("revenue_subnational_2021.csv")
         self.assertEqual(df.codigo_fut.astype(str).unique().tolist(), ["110505000"])
-        self.assertEqual(self.out("revenue_subnational_root_2021.csv").codigo_fut.astype(str).tolist(), ["110505000"])
 
     def test_root_gap_over_tolerance_fails(self):
-        name, sheets = cuipo_files(2024, 2024)[0]
+        name, sheets = cuipo_files(2024, 2022)[0]
         sheets["Hoja1"] = [r if r[5:6] != ["1"] else r[:7] + [r[7] * 2] for r in sheets["Hoja1"]]  # root executed doubled
-        self.write_subnat([(name, sheets), cuipo_files(2024, 2024)[1]])
+        self.write_subnat([(name, sheets), cuipo_files(2024, 2022)[1]])
         with self.assertRaises(AssertionError) as ctx:
             self.run_nb()
-        self.assertIn("2024 executed: leaf rows do not add up to the root rows", str(ctx.exception))
+        self.assertIn("2022 executed: leaf rows do not add up to the root rows", str(ctx.exception))
 
     def test_approved_only_parent_kept_when_executed_has_children(self):
         ejec = [("1", "INGRESOS", 5), ("1.1", "INGRESOS CORRIENTES", 5), ("1.1.02", "INGRESOS NO TRIBUTARIOS", 5),
                 ("1.1.02.03", "MULTAS", 5), ("1.1.02.03.001", "MULTAS Y SANCIONES", 5)]
         prog = [("1", "INGRESOS", 10), ("1.1", "INGRESOS CORRIENTES", 10), ("1.1.02", "INGRESOS NO TRIBUTARIOS", 10),
                 ("1.1.02.03", "MULTAS", 10)]  # budgeted one level above where it was collected
-        self.write_subnat(cuipo_files(2024, 2024, ejec=ejec, prog=prog))
+        self.write_subnat(cuipo_files(2024, 2022, ejec=ejec, prog=prog))
         self.run_nb()
-        df = self.out("revenue_subnational_2024.csv").set_index("concept_code")
+        df = self.out("revenue_subnational_2022.csv").set_index("concept_code")
         self.assertEqual(df.loc["1.1.02.03", "approved"], 10)
         self.assertEqual(df.loc["1.1.02.03.001", "executed"], 5)
         self.assertEqual(df.approved.sum(), 10)
 
     def test_root_gap_fails_when_entity_has_no_approved_leaves(self):
         prog = [("1", "INGRESOS", 170)]  # root only: every approved line item is missing
-        self.write_subnat(cuipo_files(2024, 2024, prog=prog))
+        self.write_subnat(cuipo_files(2024, 2022, prog=prog))
         with self.assertRaises(AssertionError) as ctx:
             self.run_nb()
-        self.assertIn("2024 approved: leaf rows do not add up to the root rows", str(ctx.exception))
+        self.assertIn("2022 approved: leaf rows do not add up to the root rows", str(ctx.exception))
 
     def test_unrecognised_approved_header_fails(self):
-        files = cuipo_files(2024, 2024)
+        files = cuipo_files(2024, 2022)
         name, sheets = files[1]
         sheets["Hoja1"][17] = [h.replace("Presupuesto Definitivo", "Presupuesto Final") for h in sheets["Hoja1"][17]]
         self.write_subnat([files[0], (name, sheets)])
         with self.assertRaises(AssertionError) as ctx:
             self.run_nb()
-        self.assertIn("2024: no numeric approved values", str(ctx.exception))
+        self.assertIn("2022: no numeric approved values", str(ctx.exception))
 
     def test_cuipo_year_requires_programacion(self):
-        self.write_subnat(cuipo_files(2024, 2024)[:1])
+        self.write_subnat(cuipo_files(2024, 2022)[:1])
         with self.assertRaises(AssertionError) as ctx:
             self.run_nb()
-        self.assertIn("No programación file found for subnational 2024", str(ctx.exception))
+        self.assertIn("No programación file found for subnational 2022", str(ctx.exception))
+
 
 
 def load_notebook_module():
