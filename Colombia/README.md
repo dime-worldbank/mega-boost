@@ -48,9 +48,10 @@ Save to OneDrive > Colombia public > Data from authorities > subnational > ingre
 ## Revenue pipeline
 
 Builds `prd_mega.boost_intermediate.col_boost_rev_gold`: Colombia central and subnational
-revenue from 2019 onward, one row per revenue line, tagged with BOOST revenue categories
-(`econ_rev` / `econ_rev_sub`, the same set as Albania's `alb_boost_rev_gold`). The Colombia
-BOOST workbook's REV indicators (Approved/Executed rows 299–320) are computed from this table.
+revenue from 2019 onward, one row per revenue line, tagged with the
+[BOOST revenue categories](../README.md#revenue-categories) (`econ_rev` / `econ_rev_sub`). The
+Colombia BOOST workbook's REV indicators (Approved/Executed rows 299–320) are computed from this
+table.
 
 The workbook's `Revenue` sheet also holds pre-2019 rows (central 2006–2018, local 2000–2018)
 that this pipeline doesn't produce. Their categories come from workbook formulas that apply the
@@ -83,6 +84,11 @@ econ_rev, econ_rev_sub, exclude_from_total, approved, executed`.
   central rows are `Central Scope`; subnational rows are department, then municipality, with
   `admin2` null for a department government's own revenue.
 - `geo1` is the department.
+- `econ_rev` uses Income Tax, VAT, Excises, Customs, Royalties, Permits and Fees, Property
+  Taxes and Subnational Own Revenues. `econ_rev_sub` uses only the three Excises subcategories:
+  the sources don't split income tax or customs, and Impuesto Predial stays in Income Tax (see
+  *Decisions: subnational*). Central lines that fit no category, and rows excluded from total
+  revenue, have a null `econ_rev`.
 - Total revenue = the sum of rows where `exclude_from_total` is false.
 
 ### Quality checks
@@ -116,9 +122,10 @@ All raw files live in the BOOSTProcessed SharePoint under
    "programacion" in the name.
 2. Run the Colombia job. If the extract fails on `Unmapped central revenue line in C2: …`, add
    that label to `auxiliary/central_revenue_lines.csv` in BOOSTProcessed (normalized: lowercase,
-   no accents or punctuation) with its category, or leave the category blank (the keyword rules
-   still apply). If it fails on a header layout, extend the header detection and add a test
-   fixture in that year's layout.
+   no accents or punctuation) with one of the
+   [BOOST revenue categories](../README.md#revenue-categories), or leave the category blank (the
+   keyword rules still apply). If it fails on a header layout, extend the header detection and
+   add a test fixture in that year's layout.
 3. If the workbook needs the new year, add its year column to the REV rows.
 
 ### Keyword rules

@@ -125,3 +125,34 @@ This is the file you will use to create the formulas in your ETL. The root for t
 | revised     | double    | Revised budget in current local currency amount during the fiscal year      | Numeric value representing local currency | |
 | executed    | double    | Actual amount spent in current local currency by the end of the fiscal year | Numeric value representing local currency | |
 
+## Revenue gold tables
+
+Countries with a revenue pipeline build `<country>_boost_rev_gold` in `prd_mega.boost_intermediate` (e.g. `alb_boost_rev_gold`, `col_boost_rev_gold`): one row per revenue line, tagged with a BOOST revenue category. Every country's table has these columns:
+
+| Column Name  | Data Type | Description                                                        | Possible Values |
+|--------------|-----------|--------------------------------------------------------------------|-----------------|
+| country_name | string    | The name of the country for which the revenue data is recorded     | Same as `boost_gold` |
+| year         | int       | The fiscal year for the revenue data                               | e.g., 2023, 2024 |
+| admin0       | string    | Who collected the revenue at the highest administrative level      | Either "Central" or "Regional" |
+| econ_rev     | string    | BOOST revenue category                                             | See [Revenue categories](#revenue-categories); null when none applies |
+| econ_rev_sub | string    | Subcategory under `econ_rev`                                       | See [Revenue categories](#revenue-categories); null when the category has no subcategory or the source doesn't allow the split |
+| executed     | double    | Revenue collected in current local currency by the end of the fiscal year | Numeric value representing local currency |
+
+Countries add columns from their own sources (e.g. classification levels `econ1`–`econ5`, `approved`, `exclude_from_total`). Each country's README describes them.
+
+### Revenue categories
+
+| econ_rev                 | econ_rev_sub |
+|--------------------------|--------------|
+| Income Tax               | Personal Income Tax, Corporate Income Tax |
+| VAT                      | |
+| Excises                  | Excises (Fuels), Excises (Tobacco), Excises (Alcohol) |
+| Customs                  | Customs (Imports), Customs (Exports) |
+| Royalties                | |
+| Permits and Fees         | |
+| Social Contributions     | |
+| Property Taxes           | Property Taxes (Immovable), Property Taxes (Transactions) |
+| Subnational Own Revenues | |
+
+`Subnational Own Revenues` is revenue a subnational government raises itself that no other category covers.
+
