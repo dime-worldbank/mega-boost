@@ -315,7 +315,7 @@ def subnational_line_items(year, raw):
             print(f'{year} {measure}: {len(mismatched)} entities whose leaf rows differ from their root row\n{mismatched}')
         assert abs(gap.sum()) <= SUBNATIONAL_RELATIVE_TOLERANCE * check[measure].sum(), \
             f'{year} {measure}: leaf rows do not add up to the root rows (gap {gap.sum()} of {check[measure].sum()})'
-    return df[SUBNATIONAL_COLUMNS], root
+    return df[SUBNATIONAL_COLUMNS]
 
 
 def subnational_files(ingresos_dir):
@@ -377,7 +377,6 @@ if __name__ == '__main__':
                    for year, paths in subnational_files(f'{RAW_INPUT_DIR}/{COUNTRY}/subnational/ingresos').items()}
     subnational.update({year: (read_cuipo_snapshot, paths) for year, paths in cuipo_snapshots(datos_dir).items()})
     for year, (reader, (ejecucion_path, programacion_path)) in sorted(subnational.items()):
-        df, root = reader(year, ejecucion_path, programacion_path)
+        df = reader(year, ejecucion_path, programacion_path)
         print(year, df.shape, ejecucion_path, programacion_path)
         df.to_csv(f'{microdata_csv_dir}/revenue_subnational_{year}.csv', index=False)
-        root.to_csv(f'{microdata_csv_dir}/revenue_subnational_root_{year}.csv', index=False)

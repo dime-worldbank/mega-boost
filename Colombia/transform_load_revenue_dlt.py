@@ -1,6 +1,6 @@
 # Databricks notebook source
 import dlt
-from pyspark.sql.functions import col, lit, when, expr, sum, coalesce, abs as spark_abs
+from pyspark.sql.functions import col, lit, when, expr, sum, coalesce
 
 TOP_DIR = "/Volumes/prd_mega/sboost4/vboost4"
 WORKSPACE_DIR = f"{TOP_DIR}/Workspace"
@@ -13,8 +13,6 @@ CSV_READ_OPTIONS = {
     "quote": '"',
     "escape": '"',
 }
-# Matches the extract's root check
-ROOT_RELATIVE_TOLERANCE = 1e-4
 
 GOLD_COLUMNS = ['country_name', 'year', 'admin0', 'admin1', 'admin2', 'geo1',
                 'econ1', 'econ2', 'econ3', 'econ4', 'concept_code',
@@ -28,7 +26,6 @@ CENTRAL_SCHEMA = (f"year INT, econ1 STRING, econ2 STRING, econ3 STRING, econ4 ST
 SUBNATIONAL_SCHEMA = (f"year INT, codigo_fut STRING, entity_name STRING, concept_code STRING, "
                       f"econ1 STRING, econ2 STRING, econ3 STRING, econ4 STRING, "
                       f"approved DOUBLE, executed DOUBLE, {CATEGORY_SCHEMA}")
-ROOT_SCHEMA = "year INT, codigo_fut STRING, approved DOUBLE, executed DOUBLE"
 # Municipalities whose FUT code doesn't end in their DANE code (or that the lookup predates)
 ENTITY_OVERRIDES_SCHEMA = "codigo_fut STRING, adm1_name STRING, adm2_name STRING"
 
@@ -51,7 +48,7 @@ def col_rev_central_bronze():
 @dlt.expect_or_drop("year_not_null", "year IS NOT NULL")
 @dlt.table(name='col_rev_subnat_bronze')
 def col_rev_subnat_bronze():
-    # "2*" skips the revenue_subnational_root_* check files
+    # "2*" skips revenue_subnational_root_* files left on the volume by earlier runs
     return read_csvs('revenue_subnational_2*.csv', SUBNATIONAL_SCHEMA)
 
 
@@ -97,16 +94,10 @@ def col_boost_rev_gold():
 
 # COMMAND ----------
 
-@dlt.expect_or_fail("leaves match root rows", "abs(executed_leaves - executed_root) <= root_tolerance")
 @dlt.expect_or_fail("every regional row has a department", "rows_without_admin1 = 0")
 @dlt.table(name='col_rev_quality')
 def col_rev_quality():
-    root = (read_csvs('revenue_subnational_root_*.csv', ROOT_SCHEMA)
+    # Line items vs root rows is checked in the extract; geography is added here
+    return (dlt.read('col_rev_subnat_silver')
       .groupBy('year')
-      .agg(sum('executed').alias('executed_root')))
-    leaves = (dlt.read('col_rev_subnat_silver')
-      .groupBy('year')
-      .agg(sum('executed').alias('executed_leaves'),
-           sum(when(col('adm1_name').isNull(), 1).otherwise(0)).alias('rows_without_admin1')))
-    return (leaves.join(root, on='year', how='full')
-      .withColumn('root_tolerance', spark_abs(col('executed_root')) * lit(ROOT_RELATIVE_TOLERANCE)))
+      .agg(sum(when(col('adm1_name').isNull(), 1).otherwise(0)).alias('rows_without_admin1')))
