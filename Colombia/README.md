@@ -17,13 +17,17 @@ In OneDrive:
 
 #### Revenue:
 
+From datos.gov.co, via `download_datos_gov_co.py` (see [Adding a year](#adding-a-year)). The
+December revenue tables (Cuadros) are still needed once a year, only for the customs tariff
+share:
+
 https://www.minhacienda.gov.co/es/web/pte/ingreso-seguimiento-presupuestal
 
 - Select year
 - Select Diciembre (December)
 - PGN INCOME EXECUTION TABLES DECEMBER 2024 > Download
 
-Save to OneDrive > Colombia public > Data from authorities > central > revenues
+The site blocks scripted downloads, so this stays manual.
 
 ### subnational: 
 
@@ -39,11 +43,13 @@ Save to OneDrive > Colombia public > Data from authorities > subnational > gasto
 
 #### Revenue:
 
-Examples:
-- 2024_Ejecución de Ingresos_AP_2.xlsx
-- 2024_ProgramaciónDeIngresos_AP_2.xlsx
+2023 onward comes from datos.gov.co, via `download_datos_gov_co.py`. The DNP workbooks are only
+needed for 2019–2022, and those are already in BOOSTProcessed:
+- 2019–2020: `{year}_FUTIngresos.xlsx`
+- 2021–2022: `{year}_EJECUCION_DE_INGRESOS.xlsx` and `{year}_PROGRAMACION_DE_INGRESOS.xlsx`
+  (2022: `2022_Ejecucion_de_Ingresos (1).xlsx` and `2022 approved.xlsx`)
 
-Save to OneDrive > Colombia public > Data from authorities > subnational > ingresos
+Saved in OneDrive > Colombia public > Data from authorities > subnational > ingresos
 
 ## Revenue pipeline
 
@@ -60,26 +66,42 @@ uncategorised.
 
 ### How it runs
 
-1. **Extract** (`extract_revenue_to_csv.py`, pandas). The existing
+1. **Download** (`download_datos_gov_co.py`, run outside Databricks). Databricks can't reach
+   datos.gov.co: serverless can't resolve the host, and job clusters have the connection reset
+   (probed 2026-12-31). So the script runs wherever the site is reachable and writes snapshots to
+   BOOSTProcessed `Colombia/datos_gov_co/`, which syncs to the volume:
+   - `pgn_ingresos_{year}.csv`: central revenue, December rows of MinHacienda's *Ingresos por
+     Vigencia* (`22f3-gynv`), 2019 onward
+   - `cuipo_ingresos_ejecucion_{year}.csv` and `cuipo_ingresos_programacion_{year}.csv`:
+     subnational revenue, the December period of the Contraloría's CUIPO datasets (`9axr-9gnb`,
+     `22ah-ddsj`), 2023 onward, departments and municipalities only
+
+   It writes only complete years and rewrites all of them on each run, which picks up
+   revisions. Once IT allowlists `www.datos.gov.co` for job clusters, the extract can fetch
+   directly.
+2. **Extract** (`extract_revenue_to_csv.py`, pandas). The existing
    `extract_raw_microdata_excel_to_csv` task calls it with `%run`. It does all the parsing,
    line-item filtering and categorisation, and writes CSVs to
    `Workspace/raw_microdata_csv/Colombia/`:
    - `revenue_central_{year}.csv`
    - `revenue_subnational_{year}.csv`
    - `revenue_subnational_root_{year}.csv`: each entity's root-row totals, used for checks
-2. **Transform** (`transform_load_revenue_dlt.py`, DLT, in the Colombia pipeline). It loads the
+3. **Transform** (`transform_load_revenue_dlt.py`, DLT, in the Colombia pipeline). It loads the
    CSVs, adds geography for subnational rows, and builds:
    - `col_rev_central_bronze`, `col_rev_subnat_bronze`
    - `col_rev_subnat_silver`: adds department/municipality via
      `indicator_intermediate.col_subnational_adm2_adm1_lookup`, using the same FUT-code →
-     DANE rule as expenditure
+     DANE rule as expenditure, with `auxiliary/subnational_entity_overrides.csv` for entities
+     the rule can't place
    - `col_boost_rev_gold`
    - `col_rev_quality`
-3. **Tests** (`tests/test_colombia_revenue_extract.py`) run the extract locally against
-   synthetic workbooks in each year's layout.
+4. **Tests** (`tests/test_colombia_revenue_extract.py`) run the extract locally against
+   synthetic snapshots and workbooks in each year's layout.
 
 Gold columns: `country_name, year, admin0, admin1, admin2, geo1, econ1–econ4, concept_code,
 econ_rev, econ_rev_sub, exclude_from_total, approved, executed`.
+- `concept_code` is the PGN budget line (`codigorubro`) for central rows and the FUT/CUIPO
+  concept code for subnational rows.
 - `admin1`/`admin2` mean who collected the revenue, following the cross-country BOOST schema:
   central rows are `Central Scope`; subnational rows are department, then municipality, with
   `admin2` null for a department government's own revenue.
@@ -94,10 +116,11 @@ econ_rev, econ_rev_sub, exclude_from_total, approved, executed`.
 ### Quality checks
 
 - **Extract (fails the task):**
-  - each Cuadros sheet's lines equal its TOTAL row;
+  - central lines sum to the snapshot's totals;
+  - every central current-revenue line (PGN `niveluno` 1) is in the label map;
+  - every year has a customs tariff share;
   - subnational line items equal root rows per year, within 0.01%;
-  - every C2 label is in the map;
-  - header layouts are recognised.
+  - every CUIPO year has both snapshots, and workbook header layouts are recognised.
 - **DLT `col_rev_quality` (`expect_or_fail`):**
   - per year, subnational executed equals the root rows, within 0.01%;
   - every subnational row has a department.
@@ -109,24 +132,30 @@ All raw files live in the BOOSTProcessed SharePoint under
 
 | Level | Years | File(s) | Approved | Executed |
 |---|---|---|---|---|
-| Central | 2019–2022 | `auxiliary/central_revenue_2019_2022.csv` | `approved` | `executed` |
-| Central | 2023 | — (not published by MinHacienda; not found elsewhere) | | |
-| Central | 2024+ | `central/revenues/CUADROS EJECUCION INGRESOS PGN DICIEMBRE {year}.xlsx`, sheets C2–C5 plus the Establecimientos Públicos block of C1 | col 3 "Definitivo"/"Vigente" | col 4 "Recaudo"/"Recaudo Neto" |
+| Central | 2019+ | `datos_gov_co/pgn_ingresos_{year}.csv` | `aforovigente` | `recaudoefectivoacumuladoneto` |
 | Subnational | 2019–2020 | `subnational/ingresos/{year}_FUTIngresos.xlsx` | `Presupuesto Definitivo` | `Total Ingresos` |
-| Subnational | 2021+ | `subnational/ingresos/`: a file with "ejecucion" in its name (executed) and one with "programacion" or "approved" (approved) | `Presupuesto Definitivo` | `Total Recaudo` |
+| Subnational | 2021–2022 | `subnational/ingresos/`: a file with "ejecucion" in its name (executed) and one with "programacion" or "approved" (approved) | `Presupuesto Definitivo` | `Total Recaudo` |
+| Subnational | 2023+ | `datos_gov_co/cuipo_ingresos_ejecucion_{year}.csv` and `cuipo_ingresos_programacion_{year}.csv` | `presupuesto_definitivo` | `total_recaudo` |
+
+Auxiliary files (`auxiliary/`; copies under `tests/fixtures/colombia/` are only for tests):
+- `pgn_revenue_lines.csv`: central label → category map
+- `customs_tariff_shares.csv`: tariff share of the PGN customs line, per year
+- `subnational_entity_overrides.csv`: department and municipality for entities whose FUT code
+  doesn't end in their DANE code
 
 ### Adding a year
 
-1. Download the files listed under *Sources by year* into BOOSTProcessed (README sections
-   above give the download steps). Name subnational files with the year first and "ejecucion" /
-   "programacion" in the name.
-2. Run the Colombia job. If the extract fails on `Unmapped central revenue line in C2: …`, add
-   that label to `auxiliary/central_revenue_lines.csv` in BOOSTProcessed (normalized: lowercase,
-   no accents or punctuation) with one of the
+1. Run `download_datos_gov_co.py` where datos.gov.co is reachable, with `RAW_INPUT_DIR` set to
+   BOOSTProcessed `input/Data from authorities`. It downloads every complete year.
+2. Add the year to `auxiliary/customs_tariff_shares.csv`. Download the December Cuadros (see
+   *Data Source*) and take sheet C2's *Impuesto sobre aduanas y recargos* divided by itself plus
+   *Impuesto sobre las Ventas (IVA Externo)*: column 3 for approved, column 4 for executed.
+3. Run the Colombia job. If the extract fails on `Unmapped central revenue line in {year}: …`,
+   add that label to `auxiliary/pgn_revenue_lines.csv` with `niveluno` 1 (label normalized:
+   lowercase, no accents or punctuation) and one of the
    [BOOST revenue categories](../README.md#revenue-categories), or leave the category blank (the
-   keyword rules still apply). If it fails on a header layout, extend the header detection and
-   add a test fixture in that year's layout.
-3. If the workbook needs the new year, add its year column to the REV rows.
+   keyword rules still apply).
+4. If the workbook needs the new year, add its year column to the REV rows.
 
 ### Keyword rules
 
@@ -150,44 +179,51 @@ map does. They're checked against econ3, then econ4, and the first match wins:
 
 ### Decisions: central
 
-- **Central 2019–2022 come from a frozen copy.** The only source for those years is an OCR'd
-  PDF. The workbook's `Revenue` sheet holds its hand-checked central lines; those 104 rows are
-  copied unmodified into `auxiliary/central_revenue_2019_2022.csv`.
-  - It's data, so it isn't committed to git.
-  - It isn't read from the published workbook (`input/Countries/Colombia BOOST.xlsx`) because
-    that workbook's `Revenue` sheet is regenerated from this pipeline, which would make the
-    pipeline read its own output.
-  - OCR typos in its labels are fixed in code at read time (`OCR_WORD_FIXES`,
-    `OCR_TRUNCATED_ENDINGS`); the numbers are untouched. Fixes: `Oe`→`De`,
-    `Naclonal`→`Nacional`, `Pijblicos`→`Públicos`, `Rjqljeza`→`Riqueza`, `O8`→`08`,
-    `PatriMonio`→`Patrimonio`, `Aduanas Y`→`Aduanas Y Recargos`.
-- **Central lines are categorised by label** via `auxiliary/central_revenue_lines.csv`, because
-  the MinHacienda tables have no codes. Like the other mapping files, it lives in the
-  BOOSTProcessed `auxiliary/` folder, not in git; the copy under `tests/fixtures/colombia/` is
-  only for tests.
-  - Every C2 (current revenue) line must be listed. Any unlisted line fails the extract with
-    the label named, so a new tax (e.g. 2025's *Impuesto Especial para el Catatumbo*) is never
-    silently dropped. Add it to the map and rerun.
-  - Sheets C1, C3, C4 and C5 use sheet-wide defaults.
-  - Lines the map leaves uncategorised fall back to the [keyword rules](#keyword-rules). That
-    categorises the frozen years' label variants (e.g. *Impuesto Sobre La Riqueza*) and C4 funds
-    such as *Fondo sobretasa al ACPM*.
-  - Each sheet's lines must add up to its TOTAL row.
-- **Central includes Establecimientos Públicos** (from sheet C1), matching the frozen
-  2019–2022 line *Ingresos de los Establecimientos Públicos*. Central totals therefore equal
-  MinHacienda's *TOTAL INGRESOS DEL PGN* (400.91 tn COP in 2024, 482.50 tn in 2025).
-- **Central borrowing is excluded from total revenue** (workbook author, 2026-10-21). C3's
-  *Recursos de crédito interno/externo* get `exclude_from_total`. This applies from 2024 only,
-  because 2019–2022 central capital resources are one undivided line that includes borrowing,
-  so expect a step down in central total revenue between 2022 and 2024.
+- **Central comes from datos.gov.co for every year from 2019.** MinHacienda's *Ingresos por
+  Vigencia* replaced both the Cuadros (2024+) and the OCR'd frozen copy of 2019–2022, and fills
+  2023, which MinHacienda never published as Cuadros.
+  - Totals equal MinHacienda's *TOTAL INGRESOS DEL PGN* (400.91 tn COP in 2024, 482.50 tn in
+    2025). For 2019–2022, executed is within 0.2% of the frozen copy.
+  - Each row is a leaf budget line (`codigorubro`), summed across funding sources and situación
+    de fondos. `econ1` is the PGN block (`niveluno`: current revenue, capital, Establecimientos
+    Públicos, parafiscal contributions, special funds), `econ2` and `econ3` are levels 5 and 6,
+    and `econ4` is the line; a level that repeats the line or its parent is left blank.
+- **Approved is the final budget (aforo vigente) in every year.** The frozen copy held the
+  initial budget for 2019–2021, so approved rises for those years (2020: 271.71 → 309.22 tn COP).
+- **Central lines are categorised by label** via `auxiliary/pgn_revenue_lines.csv`: first
+  (`niveluno`, label), then (`*`, label), then the [keyword rules](#keyword-rules).
+  - Every current-revenue line (`niveluno` 1) must be listed. Any unlisted line fails the
+    extract with the label named, so a new tax (e.g. 2025's *Impuesto Especial para el
+    Catatumbo*) is never silently dropped. Add it to the map and rerun.
+  - Establecimientos Públicos now come line by line (31 lines in 2024, against 2 in the
+    Cuadros), so their tasas and multas get Permits and Fees (about 5 tn COP in 2024).
+- **Customs is split from import VAT by a tariff share.** The PGN books import VAT (IVA externo)
+  inside *Impuesto sobre aduanas y recargos* in every year. `auxiliary/customs_tariff_shares.csv`
+  gives the tariff part, and the rest becomes a VAT row, `…: IVA EXTERNO (ESTIMADO)`.
+  - 2019–2023: DIAN's tariff and VAT declared on import declarations (Form 500, *Estadísticas de
+    tributos externos autoliquidados*). DIAN stopped publishing these annual files in April
+    2024.
+  - 2024+: the Cuadros' *aduanas* against *IVA externo*. The executed share is the same,
+    0.141187, in 2024 and 2025, so MinHacienda appears to split the line with a fixed
+    coefficient rather than measure it.
+  - A year without a share fails the extract.
+- **Central borrowing is excluded from total revenue** (workbook author, 2026-10-21) in every
+  year: lines under *Recursos de crédito interno/externo*, including Establecimientos
+  Públicos'. With the frozen copy this applied from 2024 only.
 
 ### Decisions: subnational
 
-- **Departments and municipalities only** (FUT entity codes starting `11` and `21`). The 2021
-  CUIPO files list every public entity that reports to CUIPO, including Ecopetrol, ADRES,
-  Colpensiones, pension funds and hospitals, which would more than quadruple 2021's approved
-  total. Other years carry 5–7 such entities (about 0.2–0.45 tn COP a year). All of them are
-  dropped, consistent with expenditure.
+- **Departments and municipalities only.** CUIPO lists every public entity that reports to it,
+  including Ecopetrol, ADRES, Colpensiones, pension funds and hospitals, which would more than
+  quadruple 2021's approved total.
+  - Workbook years (2019–2022) keep FUT entity codes starting `11` and `21`.
+  - Snapshot years (2023+) keep CUIPO ámbitos A438–A441 (departments, municipalities, Bogotá,
+    San Andrés). That also keeps 7 municipalities with non-standard codes: Coveñas, Tuchín,
+    Guachené, San José de Uré, Norosí, Barranco Minas and Nuevo Belén de Bajirá, about 0.4 tn
+    COP a year. `auxiliary/subnational_entity_overrides.csv` places them, since their codes
+    don't end in their DANE code and the lookup predates Nuevo Belén de Bajirá.
+  - 2023–2024 match the DNP workbooks line by line apart from these 7 (two 2024 lines differ by
+    a rounding-sized 0.0001 tn COP in total).
 - **Line items only.** Source files list every level of the concept tree. The extract keeps
   rows whose code has no children for that entity (summing repeats split by financing
   source/CPC), and checks that they add up to the entity's root row (`TI` / `1`). The check is
@@ -209,17 +245,16 @@ map does. They're checked against econ3, then econ4, and the first match wins:
 
 ### Known breaks and source quirks
 
-- **VAT vs Customs:** in the 2019–2022 tables, *Impuesto sobre aduanas y recargos* includes VAT
-  on imports (IVA externo), roughly 24–44 tn COP a year. From 2024 MinHacienda reports IVA
-  externo separately, and it's counted as VAT. So Customs drops to about 5–6 tn and VAT rises by
-  the same amount. The frozen years can't be split.
+- **VAT vs Customs:** the split is an estimate in every year (see *Decisions: central*). Before
+  this, 2019–2022 left import VAT inside Customs (24–44 tn COP a year) and 2024+ used the
+  Cuadros' split.
+- **The 7 municipalities with non-standard codes** count from 2023 only, because the 2019–2022
+  workbook years filter on FUT codes.
 - **Gambling rights:** *Derechos de explotación de juegos de suerte y azar* sit under *Tasas y
   Derechos* in the 2017–2018 local rows, so the keyword rules make them Permits and Fees. CUIPO
   (2021+) files them as `1.1.02.07.001`, under *Otros ingresos no tributarios*, which stays
   `Subnational Own Revenues` (about 1.1 tn COP in 2024). The workbook author hasn't yet decided
   whether to align them.
-- **C1 header layout varies:** "Concepto" sits on either header row depending on the year, so
-  the parser anchors on the column-number row `(3)=(1+2)` instead.
 - **Small root mismatches:** one 2019 entity's FUT `TI.A.2` approved exceeds its children by
   2.55 bn COP, and one 2022 entity has a rounding-sized executed gap. Both are within tolerance
   and are printed.

@@ -16,18 +16,16 @@ COUNTRY = 'Colombia'
 
 PREDIAL_CATEGORY = ('Income Tax', None)
 
-CUADROS_UNIT = 1e9  # MinHacienda Cuadros are in miles de millones de pesos
-CUADROS_APPROVED_COL, CUADROS_EXECUTED_COL = 3, 4
-CUADROS_SHEETS = ['C1', 'C2', 'C3', 'C4', 'C5']
-TOTAL_TOLERANCE = 1e6
-CENTRAL_BORROWING_LINES = {'recursos de credito interno', 'recursos de credito externo'}
-# Only this C1 block is read; Nación rows come from C2-C5
-C1_BLOCK = 'ingresos de los establecimientos publicos'
-
-# Frozen 2019-2022 labels were OCR'd from a scanned PDF
-OCR_WORD_FIXES = {'Oe': 'De', 'Naclonal': 'Nacional', 'Pijblicos': 'Públicos',
-                  'Rjqljeza': 'Riqueza', 'O8': '08', 'PatriMonio': 'Patrimonio'}
-OCR_TRUNCATED_ENDINGS = {'Aduanas Y': 'Aduanas Y Recargos'}
+# Snapshots written by download_datos_gov_co.py
+DATOS_DIR = 'datos_gov_co'
+# Subnational years from CUIPO on datos.gov.co; earlier years come from the FUT/CUIPO workbooks
+SUBNATIONAL_DATOS_FIRST_YEAR = 2023
+# PGN niveluno 1 is Ingresos Corrientes de la Nación; every one of its lines must be in the label map
+PGN_CURRENT_REVENUE = '1'
+CENTRAL_BORROWING = {'recursos de credito interno', 'recursos de credito externo'}
+# The PGN books import VAT inside this line; customs_tariff_shares.csv splits it out
+CUSTOMS_LINE = 'impuesto sobre aduanas y recargos'
+IMPORT_VAT_SUFFIX = ': IVA EXTERNO (ESTIMADO)'
 
 # Workbook author's label rules, for lines no code rule or label map categorises; first match wins.
 # The workbook's pre-2019 Revenue rows apply the same rules as formulas, so keep the two in step.
@@ -45,7 +43,7 @@ EXCISE_PRODUCTS = [('cerveza', 'Excises (Alcohol)'), ('licor', 'Excises (Alcohol
                    ('aperitivo', 'Excises (Alcohol)'), ('cigarrillo', 'Excises (Tobacco)'), ('tabaco', 'Excises (Tobacco)'),
                    ('gasolina', 'Excises (Fuels)'), ('acpm', 'Excises (Fuels)')]
 
-CENTRAL_COLUMNS = ['year', 'econ1', 'econ2', 'econ3', 'econ4', 'approved', 'executed',
+CENTRAL_COLUMNS = ['year', 'econ1', 'econ2', 'econ3', 'econ4', 'concept_code', 'approved', 'executed',
                    'econ_rev', 'econ_rev_sub', 'exclude_from_total']
 
 
@@ -55,35 +53,12 @@ def normalize_label(s):
     return ' '.join(re.sub(r'[^a-z0-9]+', ' ', s).split())
 
 
-def strip_code_prefix(label):
-    return re.sub(r'^\d+(\.\d+)*\s+', '', label)
-
-
 def load_line_map(path):
     return pd.read_csv(path, dtype=str).fillna('')
 
 
-def lookup_line(line_map, sheet, label):
-    """Precedence: (sheet, label), then ('*', label), then (sheet, '*'); None if unmatched."""
-    def row(s, l):
-        hit = line_map[(line_map.sheet == s) & (line_map.label == l)]
-        return hit.iloc[0] if len(hit) else None
-
-    specific, any_sheet, default = row(sheet, label), row('*', label), row(sheet, '*')
-    match = next((r for r in (specific, any_sheet, default) if r is not None), None)
-    if match is None:
-        return None
-    category = next((r for r in (specific, any_sheet) if r is not None and r.econ_rev), match)
-    return {
-        'is_subtotal': match.is_subtotal == '1',
-        'econ1': match.econ1 or (default.econ1 if default is not None else ''),
-        'econ2': match.econ2, 'econ3': match.econ3,
-        'econ_rev': category.econ_rev or None, 'econ_rev_sub': category.econ_rev_sub or None,
-    }
-
-
-def exclude_from_total(label):
-    return label in CENTRAL_BORROWING_LINES
+def load_tariff_shares(path):
+    return pd.read_csv(path).set_index('year')
 
 
 def keyword_category(labels):
@@ -100,103 +75,68 @@ def keyword_category(labels):
     return None
 
 
-def read_cuadros_sheet(path, sheet_name):
-    df = pd.read_excel(path, sheet_name=sheet_name, header=None)
-    labels = df[0].map(lambda v: normalize_label(v) if isinstance(v, str) else '')
-    # "Concepto" moves between header rows across years; the column-number row is stable
-    numbers_row = df[df[CUADROS_APPROVED_COL].astype(str).str.replace(' ', '') == '(3)=(1+2)'].index[0]
-    approved_hdr = normalize_label(df.iloc[numbers_row - 1, CUADROS_APPROVED_COL])
-    executed_hdr = normalize_label(df.iloc[numbers_row - 2, CUADROS_EXECUTED_COL])
-    assert approved_hdr in ('definitivo', 'vigente') and executed_hdr.startswith('recaudo'), \
-        f'Unexpected Cuadros header in {sheet_name}: {approved_hdr!r}, {executed_hdr!r}'
-    body = df.iloc[numbers_row + 1:]
-    approved = pd.to_numeric(body[CUADROS_APPROVED_COL], errors='coerce')
-    executed = pd.to_numeric(body[CUADROS_EXECUTED_COL], errors='coerce')
-    keep = body[0].map(lambda v: isinstance(v, str)) & (approved.notna() | executed.notna())
-    return pd.DataFrame({
-        'raw_label': body[0][keep].map(lambda v: re.sub(r'\s+\d+/$', '', ' '.join(v.split()))),
-        'label': labels[body.index][keep],
-        'approved': approved[keep].fillna(0) * CUADROS_UNIT,
-        'executed': executed[keep].fillna(0) * CUADROS_UNIT,
-    })
+def central_category(line_map, niveluno, label, econ3):
+    """Precedence: (niveluno, label), then ('*', label), then the keyword rules."""
+    for key in (niveluno, '*'):
+        hit = line_map[(line_map.niveluno == key) & (line_map.label == label)]
+        if len(hit) and hit.iloc[0].econ_rev:
+            return hit.iloc[0].econ_rev, hit.iloc[0].econ_rev_sub or None
+    return keyword_category([econ3, label]) or (None, None)
 
 
-def parse_cuadros(path, line_map):
-    xl = pd.ExcelFile(path)
-    year = None
-    lines = []
-    for sheet in CUADROS_SHEETS:
-        sheet_name = next(s for s in xl.sheet_names if s.split()[0] == sheet)
-        if year is None:
-            text = ' '.join(pd.read_excel(path, sheet_name=sheet_name, header=None, nrows=10)
-                            .astype(str).values.ravel())
-            year = int(re.search(r'diciembre de (\d{4})', text, re.IGNORECASE).group(1))
-        rows = read_cuadros_sheet(path, sheet_name)
-        hierarchy = {'econ1': '', 'econ2': '', 'econ3': ''}
-        expected_total, sheet_lines = None, []
-        for r in rows.itertuples():
-            if r.label.startswith('total ') and sheet != 'C1':
-                expected_total = (r.approved, r.executed)
-                continue
-            line = lookup_line(line_map, sheet, r.label)
-            if line is None:
-                raise ValueError(f'Unmapped central revenue line in {sheet}: {r.label}')
-            if line['is_subtotal']:
-                if line['econ1'] or line['econ2']:
-                    hierarchy = {'econ1': line['econ1'] or hierarchy['econ1'], 'econ2': line['econ2'], 'econ3': ''}
-                if line['econ3']:
-                    hierarchy['econ3'] = line['econ3']
-                if sheet == 'C1' and r.label == C1_BLOCK:
-                    expected_total = (r.approved, r.executed)
-                continue
-            if sheet == 'C1' and hierarchy['econ1'] == '':
-                continue
-            econ_rev, econ_rev_sub = ((line['econ_rev'], line['econ_rev_sub']) if line['econ_rev']
-                                      else keyword_category([hierarchy['econ3'], r.label]) or (None, None))
-            sheet_lines.append({
-                'year': year,
-                'econ1': hierarchy['econ1'] or line['econ1'], 'econ2': hierarchy['econ2'],
-                'econ3': hierarchy['econ3'], 'econ4': r.raw_label,
-                'approved': r.approved, 'executed': r.executed,
-                'econ_rev': econ_rev, 'econ_rev_sub': econ_rev_sub,
-                'exclude_from_total': exclude_from_total(r.label),
-            })
-        assert expected_total is not None, f'No total row found in {sheet} of {path}'
-        for i, measure in enumerate(['approved', 'executed']):
-            parsed = sum(l[measure] for l in sheet_lines)
-            assert abs(parsed - expected_total[i]) < TOTAL_TOLERANCE, \
-                f'{sheet} {measure}: lines sum to {parsed}, total row says {expected_total[i]}'
-        lines += sheet_lines
-    return pd.DataFrame(lines, columns=CENTRAL_COLUMNS).replace('', None)
+def distinct_level(name, *others):
+    return name if isinstance(name, str) and name not in others else None
 
 
-def fix_ocr_label(label):
-    if not isinstance(label, str):
-        return label
-    for old, new in OCR_WORD_FIXES.items():
-        label = re.sub(rf'\b{old}\b', new, label)
-    for old, new in OCR_TRUNCATED_ENDINGS.items():
-        if label.endswith(old):
-            label = label[:-len(old)] + new
-    return label
+def split_customs(row, shares):
+    """The customs line as two rows: tariff revenue, and import VAT moved to VAT."""
+    if row.year not in shares.index:
+        raise ValueError(f'No customs tariff share for {row.year}; add it to auxiliary/customs_tariff_shares.csv')
+    share = shares.loc[row.year]
+    customs, vat = row.copy(), row.copy()
+    customs['approved'] = row.approved * share.tariff_share_approved
+    customs['executed'] = row.executed * share.tariff_share_executed
+    vat['approved'] = row.approved - customs.approved
+    vat['executed'] = row.executed - customs.executed
+    vat['econ4'] = row.econ4 + IMPORT_VAT_SUFFIX
+    customs['econ_rev'], customs['econ_rev_sub'] = 'Customs', None
+    vat['econ_rev'], vat['econ_rev_sub'] = 'VAT', None
+    return [customs, vat]
 
 
-def tag_frozen(frozen, line_map):
-    df = frozen.drop(columns='admin0').copy()
-    for col in ['econ1', 'econ2', 'econ3', 'econ4']:
-        df[col] = df[col].map(fix_ocr_label)
-    categories = line_map[line_map.sheet.isin(['*', 'FROZEN'])].set_index('label')
+def read_pgn_revenue(path, line_map, shares):
+    raw = pd.read_csv(path, dtype=str)
+    year = int(raw.anio.iloc[0])
+    assert (raw.anio.astype(int) == year).all() and (raw.nombremes == 'Diciembre').all(), \
+        f'{path}: expected December rows for a single year'
+    raw['approved'] = pd.to_numeric(raw.aforovigente)
+    raw['executed'] = pd.to_numeric(raw.recaudoefectivoacumuladoneto)
+    # Lines repeat per funding source and situación de fondos
+    levels = ['niveluno', 'nombreniveluno', 'nombrenivelcinco', 'nombrenivelseis', 'nombrerubro']
+    df = raw.groupby(['codigorubro'] + levels, as_index=False, dropna=False)[['approved', 'executed']].sum()
+    df['year'] = year
+    df['concept_code'] = df.codigorubro
+    df['econ1'] = df.nombreniveluno
+    df['econ4'] = df.nombrerubro
+    df['econ2'] = [distinct_level(n, e1, e4) for n, e1, e4 in zip(df.nombrenivelcinco, df.econ1, df.econ4)]
+    df['econ3'] = [distinct_level(n, e2, e4) for n, e2, e4 in zip(df.nombrenivelseis, df.econ2, df.econ4)]
+    df['label'] = df.econ4.map(normalize_label)
 
-    def category(row):
-        leaf = next(v for v in (row.econ4, row.econ3, row.econ2) if isinstance(v, str))
-        label = normalize_label(strip_code_prefix(leaf))
-        hit = categories.loc[label] if label in categories.index else None
-        econ_rev, econ_rev_sub = ((hit.econ_rev, hit.econ_rev_sub) if hit is not None and hit.econ_rev
-                                  else keyword_category([row.econ3, leaf]) or (None, None))
-        return pd.Series([econ_rev or None, econ_rev_sub or None, exclude_from_total(label)])
+    mapped = set(line_map[line_map.niveluno.isin([PGN_CURRENT_REVENUE, '*'])].label)
+    unmapped = sorted(set(df[df.niveluno == PGN_CURRENT_REVENUE].label) - mapped)
+    if unmapped:
+        raise ValueError(f'Unmapped central revenue line in {year}: {", ".join(unmapped)}')
 
-    df[['econ_rev', 'econ_rev_sub', 'exclude_from_total']] = df.apply(category, axis=1)
-    return df[CENTRAL_COLUMNS]
+    df[['econ_rev', 'econ_rev_sub']] = pd.DataFrame(
+        [central_category(line_map, n, l, e3) for n, l, e3 in zip(df.niveluno, df.label, df.econ3)], index=df.index)
+    df['exclude_from_total'] = df.nombrenivelcinco.map(normalize_label).isin(CENTRAL_BORROWING)
+
+    is_customs = (df.niveluno == PGN_CURRENT_REVENUE) & (df.label == CUSTOMS_LINE)
+    split = [r for _, row in df[is_customs].iterrows() for r in split_customs(row, shares)]
+    out = pd.concat([df[~is_customs], pd.DataFrame(split)], ignore_index=True).sort_values('concept_code', kind='stable')
+    for measure in ['approved', 'executed']:
+        assert abs(out[measure].sum() - raw[measure].sum()) < 1, f'{year} {measure}: lines do not sum to the source'
+    return out[CENTRAL_COLUMNS].reset_index(drop=True)
 
 
 SUBNATIONAL_COLUMNS = ['year', 'codigo_fut', 'entity_name', 'concept_code', 'econ1', 'econ2', 'econ3', 'econ4',
@@ -207,7 +147,7 @@ SUBNATIONAL_SHEETS = ['Raw', 'Ejecución de Ingresos', 'Programación de Ingreso
 SUBNATIONAL_RELATIVE_TOLERANCE = 1e-4
 # Departments (11…) and municipalities (21…); 2021 files list every public entity
 TERRITORIAL_FUT_PREFIXES = ('11', '21')
-# Header names vary across the 2019-2024 layouts
+# Header names vary across the 2019-2022 layouts
 CODE_HEADERS = {'codigoconcepto', 'conceptocod', 'codigoconceptocod'}
 NAME_HEADERS = ['concepto', 'nombreconcepto']
 ENTITY_HEADERS = ['codigofut', 'entidadterritorialid', 'nombreentidad']
@@ -215,6 +155,7 @@ ENTITY_HEADERS = ['codigofut', 'entidadterritorialid', 'nombreentidad']
 ENTITY_NAME_HEADERS = ['entidad', 'nombreentidad', 'entidadterritorialid', 'nombrefut']
 EXECUTED_HEADERS = ['totalrecaudo', 'totalingresos']  # FUT Total Ingresos includes sin situación de fondos
 APPROVED_HEADERS = ['presupuestodefinitivo']
+CONCEPT_CODE = r'^\d+(\.\d+)*$'
 
 
 PREDIAL = 'predial'
@@ -282,6 +223,30 @@ def read_subnational_sheet(path):
     })
 
 
+def read_cuipo_ejecucion(path):
+    df = pd.read_csv(path, dtype=str)
+    return pd.DataFrame({
+        'codigo_fut': df.codigo_entidad, 'entity_name': df.nombre_entidad,
+        'concept_code': df.cuenta.str.strip(), 'concept_name': df.nombre_cuenta.str.strip(),
+        'executed': pd.to_numeric(df.total_recaudo), 'approved': float('nan'),
+    })
+
+
+def read_cuipo_programacion(path):
+    df = pd.read_csv(path, dtype=str)
+    # The portal's programación values sit one column off its header: the concept code is under
+    # ambito_codigo and presupuesto_definitivo under nom_detalle_sectorial
+    shifted = df.ambito_codigo.str.strip().str.match(CONCEPT_CODE).mean() > 0.5
+    code, name, approved = (('ambito_codigo', 'ambito_nombre', 'nom_detalle_sectorial') if shifted
+                            else ('cuenta', 'nombre_cuenta', 'presupuesto_definitivo'))
+    assert df[code].str.strip().str.match(CONCEPT_CODE).all(), f'{path}: unrecognised column layout'
+    return pd.DataFrame({
+        'codigo_fut': df.codigo_entidad, 'entity_name': df.nombre_entidad,
+        'concept_code': df[code].str.strip(), 'concept_name': df[name].str.strip(),
+        'executed': float('nan'), 'approved': pd.to_numeric(df[approved]),
+    })
+
+
 def leaf_rows(df, measure):
     df = df[df[measure].notna() & (df.concept_code != 'VAL') & ~df.concept_code.isin(SUBNATIONAL_ROOT_CODES)]
     parents = set()
@@ -303,9 +268,20 @@ def read_subnational(year, ejecucion_path, programacion_path):
     raw = read_subnational_sheet(ejecucion_path)
     if programacion_path is not None:
         raw = pd.concat([raw.drop(columns='approved'), read_subnational_sheet(programacion_path).drop(columns='executed')])
-    raw['year'] = year
     # 2021's 8-digit '21…' codes are regional corporations, not municipalities
     raw = raw[(raw.codigo_fut.str.len() == 9) & raw.codigo_fut.str.startswith(TERRITORIAL_FUT_PREFIXES)]
+    return subnational_line_items(year, raw)
+
+
+def read_cuipo_snapshot(year, ejecucion_path, programacion_path):
+    # download_datos_gov_co.py already kept departments and municipalities, by ámbito
+    raw = pd.concat([read_cuipo_ejecucion(ejecucion_path), read_cuipo_programacion(programacion_path)])
+    return subnational_line_items(year, raw)
+
+
+def subnational_line_items(year, raw):
+    raw = raw.copy()
+    raw['year'] = year
     for measure in ['approved', 'executed']:
         # An unrecognised header leaves a measure all-NaN, which the root check can't see
         assert raw[measure].notna().any(), f'{year}: no numeric {measure} values; check the source headers'
@@ -343,12 +319,12 @@ def read_subnational(year, ejecucion_path, programacion_path):
 
 
 def subnational_files(ingresos_dir):
-    """{year: (ejecucion_path, programacion_path | None)} for years >= SUBNATIONAL_FIRST_YEAR."""
+    """{year: (ejecucion_path, programacion_path | None)} for the workbook years, before SUBNATIONAL_DATOS_FIRST_YEAR."""
     files = {}
     for path in sorted(glob(f'{ingresos_dir}/*.xlsx')):
         name = normalize_label(Path(path).stem)
         year = int(re.match(r'(\d{4})', name).group(1)) if re.match(r'\d{4}', name) else None
-        if year is None or year < SUBNATIONAL_FIRST_YEAR:
+        if year is None or not SUBNATIONAL_FIRST_YEAR <= year < SUBNATIONAL_DATOS_FIRST_YEAR:
             continue
         ejec, prog = files.get(year, (None, None))
         if 'futingresos' in name.replace(' ', ''):
@@ -366,6 +342,17 @@ def subnational_files(ingresos_dir):
     return files
 
 
+def cuipo_snapshots(datos_dir):
+    """{year: (ejecucion_path, programacion_path)} for the CUIPO years on datos.gov.co."""
+    files = {}
+    for path in sorted(glob(f'{datos_dir}/cuipo_ingresos_ejecucion_*.csv')):
+        year = int(re.search(r'(\d{4})\.csv$', path).group(1))
+        programacion = path.replace('_ejecucion_', '_programacion_')
+        assert os.path.exists(programacion), f'No CUIPO programación snapshot for {year} in {datos_dir}'
+        files[year] = (path, programacion)
+    return files
+
+
 if __name__ == '__main__':
     if IS_DATABRICKS:
         # RAW_INPUT_DIR and prepare_raw_microdata_csv_dir come from %run ../utils
@@ -375,20 +362,22 @@ if __name__ == '__main__':
         microdata_csv_dir = os.environ.get('OUTPUT_DIR') or input('Enter the output directory: ').strip()
         Path(microdata_csv_dir).mkdir(parents=True, exist_ok=True)
 
-    line_map = load_line_map(f'{RAW_INPUT_DIR}/{COUNTRY}/auxiliary/central_revenue_lines.csv')
+    auxiliary_dir = f'{RAW_INPUT_DIR}/{COUNTRY}/auxiliary'
+    datos_dir = f'{RAW_INPUT_DIR}/{COUNTRY}/{DATOS_DIR}'
+    line_map = load_line_map(f'{auxiliary_dir}/pgn_revenue_lines.csv')
+    shares = load_tariff_shares(f'{auxiliary_dir}/customs_tariff_shares.csv')
 
-    frozen = pd.read_csv(f'{RAW_INPUT_DIR}/{COUNTRY}/auxiliary/central_revenue_2019_2022.csv')
-    for year, df in tag_frozen(frozen, line_map).groupby('year'):
-        df.to_csv(f'{microdata_csv_dir}/revenue_central_{year}.csv', index=False)
-
-    for path in sorted(glob(f'{RAW_INPUT_DIR}/{COUNTRY}/central/revenues/*INGRESOS PGN DICIEMBRE*.xlsx')):
-        df = parse_cuadros(path, line_map)
+    for path in sorted(glob(f'{datos_dir}/pgn_ingresos_*.csv')):
+        df = read_pgn_revenue(path, line_map, shares)
         year = df.year.iloc[0]
         print(year, df.shape, path)
         df.to_csv(f'{microdata_csv_dir}/revenue_central_{year}.csv', index=False)
 
-    for year, (ejecucion_path, programacion_path) in subnational_files(f'{RAW_INPUT_DIR}/{COUNTRY}/subnational/ingresos').items():
-        df, root = read_subnational(year, ejecucion_path, programacion_path)
+    subnational = {year: (read_subnational, paths)
+                   for year, paths in subnational_files(f'{RAW_INPUT_DIR}/{COUNTRY}/subnational/ingresos').items()}
+    subnational.update({year: (read_cuipo_snapshot, paths) for year, paths in cuipo_snapshots(datos_dir).items()})
+    for year, (reader, (ejecucion_path, programacion_path)) in sorted(subnational.items()):
+        df, root = reader(year, ejecucion_path, programacion_path)
         print(year, df.shape, ejecucion_path, programacion_path)
         df.to_csv(f'{microdata_csv_dir}/revenue_subnational_{year}.csv', index=False)
         root.to_csv(f'{microdata_csv_dir}/revenue_subnational_root_{year}.csv', index=False)
